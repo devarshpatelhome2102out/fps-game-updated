@@ -19,8 +19,8 @@ const RISE_GRAVITY = -20;
 const FALL_GRAVITY = -32;
 const ACCEL = 22;
 const DECEL = 28;
-const STAND_HEIGHT = 2.0;
-const CROUCH_HEIGHT = 1.05;
+const STAND_HEIGHT = 2.2;
+const CROUCH_HEIGHT = 1.2;
 
 export class Player {
   camera: THREE.PerspectiveCamera;
@@ -806,7 +806,7 @@ export class Player {
     const sp =
       spawnPoints[Math.floor(Math.random() * spawnPoints.length)] ??
       new THREE.Vector3(0, 4, 0);
-    this.position.set(sp.x, sp.y + 2, sp.z);
+    this.position.set(sp.x, sp.y + STAND_HEIGHT, sp.z);
   }
 
   getMuzzleWorldPosition(): THREE.Vector3 {

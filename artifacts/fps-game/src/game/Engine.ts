@@ -14,6 +14,7 @@ import { PickupManager } from "./PickupManager";
 import { WeaponDropManager } from "./WeaponDropManager";
 import { MultiplayerManager } from "./MultiplayerManager";
 import type { PrimaryWeaponType, WeaponType } from "./Player";
+import { CharacterLoader } from "./CharacterLoader";
 
 export class Engine {
   private renderer: THREE.WebGLRenderer;
@@ -196,6 +197,8 @@ export class Engine {
       }
       this.onKillFeed?.(killerName, victimName, isLocalKiller);
     };
+
+    CharacterLoader.get().preload();
 
     this.setupLighting();
     this.buildSkyDome();

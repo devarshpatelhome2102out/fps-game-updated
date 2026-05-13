@@ -1,6 +1,5 @@
 import * as THREE from "three";
-import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
-import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
+import { CharacterLoader, CharacterInstance, CHARACTER_TARGET_HEIGHT } from "./CharacterLoader";
 
 export interface RemotePlayer {
   id: string;
@@ -16,24 +15,10 @@ export interface RemotePlayer {
   healthBarBg: THREE.Mesh;
   lastUpdate: number;
   firstUpdate: boolean;
-  animTime: number;
-  animState: "idle" | "walk" | "dead";
-  bones: Bones;
+  charInstance: CharacterInstance | null;
   usingFbx: boolean;
-}
-
-interface Bones {
-  hips?: THREE.Bone;
-  spine?: THREE.Bone;
-  head?: THREE.Bone;
-  leftUpLeg?: THREE.Bone;
-  rightUpLeg?: THREE.Bone;
-  leftLeg?: THREE.Bone;
-  rightLeg?: THREE.Bone;
-  leftArm?: THREE.Bone;
-  rightArm?: THREE.Bone;
-  leftForeArm?: THREE.Bone;
-  rightForeArm?: THREE.Bone;
+  prevVelocity: THREE.Vector3;
+  animState: "idle" | "walk" | "walkBack" | "run" | "runBack" | "strafe" | "strafeRight" | "dead";
 }
 
 type MPMessage =
@@ -53,6 +38,8 @@ interface PlayerInfo {
   yaw: number; pitch?: number; health: number;
 }
 
+const PLAYER_FEET_OFFSET = CHARACTER_TARGET_HEIGHT;
+
 export class MultiplayerManager {
   private scene: THREE.Scene;
   private ws: WebSocket | null = null;
@@ -68,11 +55,6 @@ export class MultiplayerManager {
   private localHealth = 100;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
 
-  private fbxTemplate: THREE.Group | null = null;
-  private fbxScale = 1;
-  private fbxYOffset = 0;   // feet-to-origin compensation, set after FBX loads
-  private fbxReady = false;
-
   remotePlayers = new Map<string, RemotePlayer>();
   private playerStats = new Map<string, { name: string; kills: number; deaths: number }>();
 
@@ -83,70 +65,7 @@ export class MultiplayerManager {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
-    this._loadFbx();
-  }
-
-  private _loadFbx() {
-    const loader = new FBXLoader();
-    loader.load(
-      "/player.fbx",
-      (fbx) => {
-        fbx.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.castShadow = true;
-            obj.receiveShadow = true;
-          }
-        });
-        fbx.updateWorldMatrix(true, true);
-        const box = new THREE.Box3().setFromObject(fbx);
-        const height = box.max.y - box.min.y;
-        this.fbxScale = height > 0 ? 1.6 / height : 0.01;
-        fbx.scale.setScalar(this.fbxScale);
-        fbx.updateWorldMatrix(true, true);
-        const box2 = new THREE.Box3().setFromObject(fbx);
-        this.fbxYOffset = -box2.min.y;  // lifts feet to y=0 on the template
-        fbx.position.y = this.fbxYOffset;
-        this.fbxTemplate = fbx;
-        this.fbxReady = true;
-        // Upgrade any existing players from capsule → FBX character
-        this._upgradeFallbackPlayers();
-      },
-      undefined,
-      () => { this.fbxReady = true; /* stay with capsule fallbacks */ }
-    );
-  }
-
-  private _upgradeFallbackPlayers() {
-    if (!this.fbxTemplate) return;
-    for (const rp of this.remotePlayers.values()) {
-      if (rp.usingFbx) continue;
-      const pos = rp.mesh.position.clone();
-      const rotY = rp.mesh.rotation.y;
-      const visible = rp.mesh.visible;
-      this.scene.remove(rp.mesh);
-
-      const group = skeletonClone(this.fbxTemplate) as THREE.Group;
-      // pos is the capsule's feet position; FBX origin is at hips, so lift by fbxYOffset
-      group.position.set(pos.x, pos.y + this.fbxYOffset, pos.z);
-      group.rotation.y = rotY;
-      group.visible = visible;
-      group.updateWorldMatrix(true, true);
-      const box = new THREE.Box3().setFromObject(group);
-      const { hb, hbBg } = this._makeHealthBars(box);
-      const sprite = this._makeNameSprite(rp.name, box);
-      group.add(hbBg);
-      group.add(hb);
-      group.add(sprite);
-
-      rp.mesh = group;
-      rp.healthBar = hb;
-      rp.healthBarBg = hbBg;
-      rp.nameSprite = sprite;
-      rp.bones = this._findBones(group);
-      rp.usingFbx = true;
-      this._updatePlayerUI(rp);
-      this.scene.add(group);
-    }
+    CharacterLoader.get().preload();
   }
 
   connect(room: string, name: string) {
@@ -218,7 +137,8 @@ export class MultiplayerManager {
         rp.health = msg.health;
         rp.lastUpdate = performance.now();
         if (rp.firstUpdate) {
-          rp.mesh.position.set(msg.x, msg.y - 2.0, msg.z);
+          const feetY = msg.y - PLAYER_FEET_OFFSET;
+          rp.mesh.position.set(msg.x, feetY + (rp.usingFbx ? CharacterLoader.get().yOffset : 0), msg.z);
           rp.mesh.visible = rp.health > 0;
           rp.firstUpdate = false;
         }
@@ -236,6 +156,7 @@ export class MultiplayerManager {
       if (rp) {
         rp.health = 0;
         rp.animState = "dead";
+        if (rp.charInstance) rp.charInstance.setState("die");
         this._updatePlayerUI(rp);
         const isLocalKiller = msg.killerId === this.localId;
         const killerRp = this.remotePlayers.get(msg.killerId);
@@ -255,7 +176,7 @@ export class MultiplayerManager {
         rp.animState = "idle";
         rp.position.set(msg.x, msg.y, msg.z);
         rp.mesh.visible = true;
-        this._resetBones(rp);
+        if (rp.charInstance) rp.charInstance.setState("idle");
         this._updatePlayerUI(rp);
       }
     }
@@ -267,44 +188,6 @@ export class MultiplayerManager {
     else if (msg.type === "chat_msg") {
       this.onChatMessage?.(msg.name, msg.text);
     }
-  }
-
-  private _findBones(group: THREE.Group): Bones {
-    const result: Bones = {};
-    const nameMap: Record<string, keyof Bones> = {
-      hips: "hips", hip: "hips",
-      spine: "spine",
-      head: "head",
-      leftupleg: "leftUpLeg", "left upper leg": "leftUpLeg", leftthigh: "leftUpLeg",
-      rightupleg: "rightUpLeg", "right upper leg": "rightUpLeg", rightthigh: "rightUpLeg",
-      leftleg: "leftLeg", leftshin: "leftLeg", leftknee: "leftLeg",
-      rightleg: "rightLeg", rightshin: "rightLeg", rightknee: "rightLeg",
-      leftarm: "leftArm", leftshoulder: "leftArm", "left arm": "leftArm",
-      rightarm: "rightArm", rightshoulder: "rightArm", "right arm": "rightArm",
-      leftforearm: "leftForeArm", "left forearm": "leftForeArm", leftelbow: "leftForeArm",
-      rightforearm: "rightForeArm", "right forearm": "rightForeArm", rightelbow: "rightForeArm",
-    };
-
-    group.traverse((obj) => {
-      if (!(obj instanceof THREE.Bone)) return;
-      const key = obj.name.toLowerCase().replace(/mixamorig[:\s]*/gi, "").replace(/[\s_-]/g, "");
-      const mapped = nameMap[key];
-      if (mapped && !result[mapped]) {
-        (result as Record<string, THREE.Bone>)[mapped] = obj;
-      }
-    });
-    return result;
-  }
-
-  private _resetBones(rp: RemotePlayer) {
-    const b = rp.bones;
-    const zero = new THREE.Euler(0, 0, 0);
-    const setRot = (bone: THREE.Bone | undefined) => { if (bone) bone.rotation.copy(zero); };
-    setRot(b.hips); setRot(b.spine); setRot(b.head);
-    setRot(b.leftUpLeg); setRot(b.rightUpLeg);
-    setRot(b.leftLeg); setRot(b.rightLeg);
-    setRot(b.leftArm); setRot(b.rightArm);
-    setRot(b.leftForeArm); setRot(b.rightForeArm);
   }
 
   private _makeNameCanvas(name: string): HTMLCanvasElement {
@@ -323,19 +206,18 @@ export class MultiplayerManager {
     return c;
   }
 
-  private _makeNameSprite(name: string, box: THREE.Box3): THREE.Sprite {
+  private _makeNameSprite(name: string): THREE.Sprite {
     const canvas = this._makeNameCanvas(name);
     const tex = new THREE.CanvasTexture(canvas);
     const spriteMat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
     const sprite = new THREE.Sprite(spriteMat);
-    const top = box.max.y + 0.35;
-    sprite.position.set(0, top, 0);
+    sprite.position.set(0, CHARACTER_TARGET_HEIGHT + 0.55, 0);
     sprite.scale.set(1.4, 0.35, 1);
     return sprite;
   }
 
-  private _makeHealthBars(box: THREE.Box3): { hb: THREE.Mesh; hbBg: THREE.Mesh } {
-    const barY = box.max.y + 0.1;
+  private _makeHealthBars(): { hb: THREE.Mesh; hbBg: THREE.Mesh } {
+    const barY = CHARACTER_TARGET_HEIGHT + 0.2;
     const hbBgMat = new THREE.MeshBasicMaterial({ color: 0x440000 });
     const hbBg = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbBgMat);
     hbBg.position.set(0, barY, 0);
@@ -349,36 +231,26 @@ export class MultiplayerManager {
   private _buildFallbackMesh(info: PlayerInfo): { group: THREE.Group; hb: THREE.Mesh; hbBg: THREE.Mesh; sprite: THREE.Sprite } {
     const group = new THREE.Group();
     const bodyMat = new THREE.MeshBasicMaterial({ color: 0xff3300 });
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.2, 10), bodyMat);
-    body.position.y = 0.6;
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.6, 10), bodyMat);
+    body.position.y = 0.8;
     group.add(body);
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), new THREE.MeshBasicMaterial({ color: 0xff6633 }));
-    head.position.y = 1.55;
+    head.position.y = 1.85;
     group.add(head);
     const bandMat = new THREE.MeshBasicMaterial({ color: 0xff9900 });
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.12, 10), bandMat);
-    band.position.y = 1.0;
+    band.position.y = 1.2;
     group.add(band);
 
-    const hbBgMat = new THREE.MeshBasicMaterial({ color: 0x440000 });
-    const hbBg = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbBgMat);
-    hbBg.position.set(0, 2.2, 0);
-    group.add(hbBg);
-    const hbMat = new THREE.MeshBasicMaterial({ color: 0x00ff55 });
-    const hb = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbMat);
-    hb.position.set(0, 2.2, 0.001);
-    group.add(hb);
+    const { hb, hbBg } = this._makeHealthBars();
+    group.add(hbBg, hb);
 
-    const canvas = this._makeNameCanvas(info.name);
-    const tex = new THREE.CanvasTexture(canvas);
-    const spriteMat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
-    const sprite = new THREE.Sprite(spriteMat);
-    sprite.position.set(0, 2.6, 0);
-    sprite.scale.set(1.4, 0.35, 1);
+    const sprite = this._makeNameSprite(info.name);
     group.add(sprite);
 
-    group.scale.setScalar(1.15);
-    group.position.set(info.x, info.y - 2.0, info.z);
+    group.scale.setScalar(1.0);
+    const feetY = info.y - PLAYER_FEET_OFFSET;
+    group.position.set(info.x, feetY, info.z);
     group.rotation.y = -(info.yaw ?? 0);
     group.visible = (info.health ?? 100) > 0;
     return { group, hb, hbBg, sprite };
@@ -387,32 +259,44 @@ export class MultiplayerManager {
   private _addRemotePlayer(info: PlayerInfo) {
     if (this.remotePlayers.has(info.id)) return;
 
+    const loader = CharacterLoader.get();
     let group: THREE.Group;
     let hb: THREE.Mesh;
     let hbBg: THREE.Mesh;
     let sprite: THREE.Sprite;
-    let bones: Bones = {};
+    let charInstance: CharacterInstance | null = null;
     let usingFbx = false;
 
-    if (this.fbxTemplate) {
-      group = skeletonClone(this.fbxTemplate) as THREE.Group;
-      // Feet should land at (info.y - 2.0); FBX origin is at hips so add fbxYOffset
-      group.position.set(info.x, (info.y - 2.0) + this.fbxYOffset, info.z);
-      group.rotation.y = -(info.yaw ?? 0);
-      group.visible = (info.health ?? 100) > 0;
+    const feetY = info.y - PLAYER_FEET_OFFSET;
 
-      const box = new THREE.Box3().setFromObject(group);
-      const { hb: _hb, hbBg: _hbBg } = this._makeHealthBars(box);
-      hb = _hb; hbBg = _hbBg;
-      group.add(hbBg);
-      group.add(hb);
-      sprite = this._makeNameSprite(info.name, box);
-      group.add(sprite);
-      bones = this._findBones(group);
-      usingFbx = true;
+    if (loader.ready && !loader.failed) {
+      const inst = loader.create();
+      if (inst) {
+        group = new THREE.Group();
+        const { hb: _hb, hbBg: _hbBg } = this._makeHealthBars();
+        hb = _hb; hbBg = _hbBg;
+        sprite = this._makeNameSprite(info.name);
+
+        inst.group.position.set(info.x, feetY + loader.yOffset, info.z);
+        group.add(inst.group, hbBg, hb, sprite);
+        group.position.set(0, 0, 0);
+        group.rotation.y = -(info.yaw ?? 0);
+        group.visible = (info.health ?? 100) > 0;
+
+        charInstance = inst;
+        usingFbx = true;
+        inst.setState("idle");
+      } else {
+        const fb = this._buildFallbackMesh(info);
+        group = fb.group; hb = fb.hb; hbBg = fb.hbBg; sprite = fb.sprite;
+      }
     } else {
       const fb = this._buildFallbackMesh(info);
       group = fb.group; hb = fb.hb; hbBg = fb.hbBg; sprite = fb.sprite;
+
+      if (!loader.ready) {
+        loader.preload(() => this._upgradeFallbackPlayer(info.id));
+      }
     }
 
     const rp: RemotePlayer = {
@@ -429,10 +313,10 @@ export class MultiplayerManager {
       healthBarBg: hbBg,
       lastUpdate: performance.now(),
       firstUpdate: false,
-      animTime: 0,
-      animState: "idle",
-      bones,
+      charInstance,
       usingFbx,
+      prevVelocity: new THREE.Vector3(),
+      animState: "idle",
     };
 
     this.scene.add(group);
@@ -443,54 +327,87 @@ export class MultiplayerManager {
     this._updatePlayerUI(rp);
   }
 
-  private _animatePlayer(rp: RemotePlayer, dt: number) {
-    if (!rp.usingFbx) return;
-    const b = rp.bones;
+  private _upgradeFallbackPlayer(id: string) {
+    const rp = this.remotePlayers.get(id);
+    if (!rp || rp.usingFbx) return;
+    const loader = CharacterLoader.get();
+    if (loader.failed) return;
+
+    const inst = loader.create();
+    if (!inst) return;
+
+    const oldMesh = rp.mesh;
+    this.scene.remove(oldMesh);
+
+    const feetY = rp.position.y - PLAYER_FEET_OFFSET;
+    inst.group.position.set(rp.position.x, feetY + loader.yOffset, rp.position.z);
+
+    const group = new THREE.Group();
+    const { hb, hbBg } = this._makeHealthBars();
+    const sprite = this._makeNameSprite(rp.name);
+    group.add(inst.group, hbBg, hb, sprite);
+    group.rotation.y = -rp.yaw;
+    group.visible = rp.health > 0;
+
+    rp.mesh = group;
+    rp.healthBar = hb;
+    rp.healthBarBg = hbBg;
+    rp.nameSprite = sprite;
+    rp.charInstance = inst;
+    rp.usingFbx = true;
 
     if (rp.animState === "dead") {
-      rp.animTime = Math.min(rp.animTime + dt * 2.5, Math.PI / 2);
-      if (b.spine) b.spine.rotation.x = rp.animTime;
-      if (b.hips)  b.hips.rotation.x  = rp.animTime * 0.5;
-      rp.mesh.visible = false;
-      return;
+      inst.setState("die");
+    } else {
+      inst.setState("idle");
     }
 
-    const moved = rp.position.distanceTo(rp.prevPosition);
-    const isWalking = moved > 0.02;
-    rp.animState = isWalking ? "walk" : "idle";
+    this._updatePlayerUI(rp);
+    this.scene.add(group);
+  }
 
-    rp.animTime += dt * (isWalking ? 5.5 : 1.0);
-    const t = rp.animTime;
+  private _determineAnimState(rp: RemotePlayer, dt: number): RemotePlayer["animState"] {
+    if (rp.animState === "dead") return "dead";
 
-    // Arms always lowered from T-pose via Z rotation (Mixamo bone orientation)
-    const armDownL =  1.35;
-    const armDownR = -1.35;
+    const delta = rp.position.clone().sub(rp.prevPosition);
+    delta.y = 0;
+    const speed = delta.length() / Math.max(dt, 0.001);
 
-    if (isWalking) {
-      const swing = Math.sin(t) * 0.45;
-      const knee  = Math.max(0, Math.sin(t + 0.4)) * 0.6;
-      if (b.leftUpLeg)  b.leftUpLeg.rotation.x  =  swing;
-      if (b.rightUpLeg) b.rightUpLeg.rotation.x = -swing;
-      if (b.leftLeg)    b.leftLeg.rotation.x    =  knee;
-      if (b.rightLeg)   b.rightLeg.rotation.x   =  Math.max(0, Math.sin(t + 0.4 + Math.PI)) * 0.6;
-      if (b.leftArm)  { b.leftArm.rotation.z  =  armDownL; b.leftArm.rotation.x  = -swing * 0.5; }
-      if (b.rightArm) { b.rightArm.rotation.z =  armDownR; b.rightArm.rotation.x =  swing * 0.5; }
-      if (b.leftForeArm)  b.leftForeArm.rotation.y  =  0.15 + swing * 0.15;
-      if (b.rightForeArm) b.rightForeArm.rotation.y = -0.15 - swing * 0.15;
-      if (b.spine) b.spine.rotation.y = -Math.sin(t) * 0.06;
-      if (b.hips)  b.hips.rotation.y  =  Math.sin(t) * 0.08;
+    if (speed < 0.3) return "idle";
+
+    const forward = new THREE.Vector3(
+      -Math.sin(rp.yaw), 0, -Math.cos(rp.yaw),
+    );
+    const right = new THREE.Vector3(
+      Math.cos(rp.yaw), 0, -Math.sin(rp.yaw),
+    );
+    const moveDir = delta.clone().normalize();
+    const dotF = moveDir.dot(forward);
+    const dotR = moveDir.dot(right);
+
+    const isRunning = speed > 5.0;
+
+    if (Math.abs(dotF) >= Math.abs(dotR)) {
+      if (dotF >= 0) return isRunning ? "run" : "walk";
+      else return isRunning ? "runBack" : "walkBack";
     } else {
-      const breath = Math.sin(t) * 0.018;
-      if (b.spine) b.spine.rotation.x = breath;
-      if (b.head)  b.head.rotation.y  = Math.sin(t * 0.6) * 0.04;
-      if (b.leftArm)  { b.leftArm.rotation.z  =  armDownL; b.leftArm.rotation.x  = 0.05; }
-      if (b.rightArm) { b.rightArm.rotation.z =  armDownR; b.rightArm.rotation.x = 0.05; }
-      if (b.leftForeArm)  b.leftForeArm.rotation.y  =  0.1;
-      if (b.rightForeArm) b.rightForeArm.rotation.y = -0.1;
-      if (b.leftUpLeg)  b.leftUpLeg.rotation.x  = 0;
-      if (b.rightUpLeg) b.rightUpLeg.rotation.x = 0;
-      if (b.leftLeg)  b.leftLeg.rotation.x  = 0;
-      if (b.rightLeg) b.rightLeg.rotation.x = 0;
+      return dotR > 0 ? "strafeRight" : "strafe";
+    }
+  }
+
+  private _applyAnimState(rp: RemotePlayer, newState: RemotePlayer["animState"]) {
+    if (!rp.charInstance || rp.animState === newState) return;
+    rp.animState = newState;
+
+    switch (newState) {
+      case "idle":       rp.charInstance.setState("idle");       break;
+      case "walk":       rp.charInstance.setState("walk");       break;
+      case "walkBack":   rp.charInstance.setState("walkBack");   break;
+      case "run":        rp.charInstance.setState("run");        break;
+      case "runBack":    rp.charInstance.setState("runBack");    break;
+      case "strafe":     rp.charInstance.setState("strafe");     break;
+      case "strafeRight": rp.charInstance.setState("strafeRight"); break;
+      case "dead":       rp.charInstance.setState("die");        break;
     }
   }
 
@@ -507,6 +424,7 @@ export class MultiplayerManager {
     const rp = this.remotePlayers.get(id);
     if (!rp) return;
     this.scene.remove(rp.mesh);
+    if (rp.charInstance) rp.charInstance.dispose();
     rp.mesh.traverse(obj => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
@@ -534,26 +452,46 @@ export class MultiplayerManager {
       return;
     }
 
+    const loader = CharacterLoader.get();
     const now = performance.now();
     for (const rp of this.remotePlayers.values()) {
       if (rp.firstUpdate) continue;
-      const age = (now - rp.lastUpdate) / 1000;
-      // Feet sit at (position.y - 2.0); FBX origin is above feet by fbxYOffset
-      const yFeet = rp.position.y - 2.0;
-      const target = new THREE.Vector3(
-        rp.position.x,
-        yFeet + (rp.usingFbx ? this.fbxYOffset : 0),
-        rp.position.z,
-      );
-      const dist = rp.mesh.position.distanceTo(target);
-      if (dist > 10) {
-        rp.mesh.position.copy(target);
-      } else {
-        rp.mesh.position.lerp(target, Math.min(1, dt * 16));
-      }
-      rp.mesh.rotation.y = -rp.yaw;
 
-      this._animatePlayer(rp, dt);
+      const age = (now - rp.lastUpdate) / 1000;
+      const feetY = rp.position.y - PLAYER_FEET_OFFSET;
+
+      if (rp.usingFbx && rp.charInstance) {
+        const targetX = rp.position.x;
+        const targetZ = rp.position.z;
+        const targetY = feetY + loader.yOffset;
+
+        const instPos = rp.charInstance.group.position;
+        const dist = Math.hypot(targetX - instPos.x, targetZ - instPos.z);
+        if (dist > 10) {
+          rp.charInstance.group.position.set(targetX, targetY, targetZ);
+        } else {
+          rp.charInstance.group.position.set(
+            THREE.MathUtils.lerp(instPos.x, targetX, Math.min(1, dt * 16)),
+            THREE.MathUtils.lerp(instPos.y, targetY, Math.min(1, dt * 16)),
+            THREE.MathUtils.lerp(instPos.z, targetZ, Math.min(1, dt * 16)),
+          );
+        }
+        rp.charInstance.group.rotation.y = -rp.yaw;
+
+        const newAnimState = this._determineAnimState(rp, dt);
+        this._applyAnimState(rp, newAnimState);
+
+        rp.charInstance.update(dt);
+      } else {
+        const target = new THREE.Vector3(rp.position.x, feetY, rp.position.z);
+        const dist = rp.mesh.position.distanceTo(target);
+        if (dist > 10) {
+          rp.mesh.position.copy(target);
+        } else {
+          rp.mesh.position.lerp(target, Math.min(1, dt * 16));
+        }
+        rp.mesh.rotation.y = -rp.yaw;
+      }
 
       if (age > 20 || rp.health <= 0) {
         if (rp.animState !== "dead") rp.mesh.visible = false;
@@ -589,13 +527,23 @@ export class MultiplayerManager {
 
     for (const rp of this.remotePlayers.values()) {
       if (rp.health <= 0 || rp.firstUpdate || !rp.mesh.visible) continue;
-      const bodyCentre = rp.position.clone().add(new THREE.Vector3(0, -0.9, 0));
-      const headCentre = rp.position.clone().add(new THREE.Vector3(0, -0.45, 0));
-      const toBody = bodyCentre.clone().sub(origin);
+
+      const bodyCenter = new THREE.Vector3(
+        rp.position.x,
+        rp.position.y - PLAYER_FEET_OFFSET * 0.5,
+        rp.position.z,
+      );
+      const headCenter = new THREE.Vector3(
+        rp.position.x,
+        rp.position.y - PLAYER_FEET_OFFSET * 0.1,
+        rp.position.z,
+      );
+      const toBody = bodyCenter.clone().sub(origin);
       const along = toBody.dot(dir.normalize());
       if (along < 0 || along > maxDist) continue;
-      const headDist = ray.distanceToPoint(headCentre);
-      const bodyDist = ray.distanceToPoint(bodyCentre);
+
+      const headDist = ray.distanceToPoint(headCenter);
+      const bodyDist = ray.distanceToPoint(bodyCenter);
       if (headDist < 0.35) {
         if (!best || along < best.dist) best = { id: rp.id, headshot: true, dist: along };
       } else if (bodyDist < 0.45) {
@@ -638,10 +586,10 @@ export class MultiplayerManager {
 
   getLeaderboardData(): { id: string; name: string; kills: number; deaths: number; isLocal: boolean }[] {
     const entries: { id: string; name: string; kills: number; deaths: number; isLocal: boolean }[] = [];
-    for (const [id, stats] of this.playerStats) {
-      entries.push({ id, name: stats.name, kills: stats.kills, deaths: stats.deaths, isLocal: id === this.localId });
+    for (const [id, stat] of this.playerStats) {
+      entries.push({ id, name: stat.name, kills: stat.kills, deaths: stat.deaths, isLocal: id === this.localId });
     }
-    return entries.sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+    return entries.sort((a, b) => b.kills - a.kills);
   }
 
   isConnected(): boolean { return this.connected; }
