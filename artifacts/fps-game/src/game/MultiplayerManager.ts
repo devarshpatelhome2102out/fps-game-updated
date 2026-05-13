@@ -95,11 +95,14 @@ export class MultiplayerManager {
             obj.receiveShadow = true;
           }
         });
+        fbx.updateWorldMatrix(true, true);
         const box = new THREE.Box3().setFromObject(fbx);
         const height = box.max.y - box.min.y;
-        this.fbxScale = height > 0 ? 1.85 / height : 0.01;
+        this.fbxScale = height > 0 ? 1.6 / height : 0.01;
         fbx.scale.setScalar(this.fbxScale);
-        fbx.position.y = -(box.min.y * this.fbxScale);
+        fbx.updateWorldMatrix(true, true);
+        const box2 = new THREE.Box3().setFromObject(fbx);
+        fbx.position.y = -box2.min.y;
         this.fbxTemplate = fbx;
         this.fbxReady = true;
         // Upgrade any existing players from capsule → FBX character
@@ -453,6 +456,10 @@ export class MultiplayerManager {
     rp.animTime += dt * (isWalking ? 5.5 : 1.0);
     const t = rp.animTime;
 
+    // Arms always lowered from T-pose via Z rotation (Mixamo bone orientation)
+    const armDownL =  1.35;
+    const armDownR = -1.35;
+
     if (isWalking) {
       const swing = Math.sin(t) * 0.45;
       const knee  = Math.max(0, Math.sin(t + 0.4)) * 0.6;
@@ -460,18 +467,20 @@ export class MultiplayerManager {
       if (b.rightUpLeg) b.rightUpLeg.rotation.x = -swing;
       if (b.leftLeg)    b.leftLeg.rotation.x    =  knee;
       if (b.rightLeg)   b.rightLeg.rotation.x   =  Math.max(0, Math.sin(t + 0.4 + Math.PI)) * 0.6;
-      if (b.leftArm)    b.leftArm.rotation.x    = -swing * 0.55;
-      if (b.rightArm)   b.rightArm.rotation.x   =  swing * 0.55;
-      if (b.leftForeArm)  b.leftForeArm.rotation.x  = 0.2 + swing * 0.2;
-      if (b.rightForeArm) b.rightForeArm.rotation.x = 0.2 - swing * 0.2;
+      if (b.leftArm)  { b.leftArm.rotation.z  =  armDownL; b.leftArm.rotation.x  = -swing * 0.5; }
+      if (b.rightArm) { b.rightArm.rotation.z =  armDownR; b.rightArm.rotation.x =  swing * 0.5; }
+      if (b.leftForeArm)  b.leftForeArm.rotation.y  =  0.15 + swing * 0.15;
+      if (b.rightForeArm) b.rightForeArm.rotation.y = -0.15 - swing * 0.15;
       if (b.spine) b.spine.rotation.y = -Math.sin(t) * 0.06;
       if (b.hips)  b.hips.rotation.y  =  Math.sin(t) * 0.08;
     } else {
       const breath = Math.sin(t) * 0.018;
       if (b.spine) b.spine.rotation.x = breath;
       if (b.head)  b.head.rotation.y  = Math.sin(t * 0.6) * 0.04;
-      if (b.leftArm)  b.leftArm.rotation.x  = 0.08;
-      if (b.rightArm) b.rightArm.rotation.x = 0.08;
+      if (b.leftArm)  { b.leftArm.rotation.z  =  armDownL; b.leftArm.rotation.x  = 0.05; }
+      if (b.rightArm) { b.rightArm.rotation.z =  armDownR; b.rightArm.rotation.x = 0.05; }
+      if (b.leftForeArm)  b.leftForeArm.rotation.y  =  0.1;
+      if (b.rightForeArm) b.rightForeArm.rotation.y = -0.1;
       if (b.leftUpLeg)  b.leftUpLeg.rotation.x  = 0;
       if (b.rightUpLeg) b.rightUpLeg.rotation.x = 0;
       if (b.leftLeg)  b.leftLeg.rotation.x  = 0;
