@@ -1,10 +1,12 @@
 import * as THREE from "three";
+import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
 
 export interface RemotePlayer {
   id: string;
   name: string;
   health: number;
   position: THREE.Vector3;
+  prevPosition: THREE.Vector3;
   yaw: number;
   pitch: number;
   mesh: THREE.Group;
@@ -13,6 +15,24 @@ export interface RemotePlayer {
   healthBarBg: THREE.Mesh;
   lastUpdate: number;
   firstUpdate: boolean;
+  animTime: number;
+  animState: "idle" | "walk" | "dead";
+  bones: Bones;
+  usingFbx: boolean;
+}
+
+interface Bones {
+  hips?: THREE.Bone;
+  spine?: THREE.Bone;
+  head?: THREE.Bone;
+  leftUpLeg?: THREE.Bone;
+  rightUpLeg?: THREE.Bone;
+  leftLeg?: THREE.Bone;
+  rightLeg?: THREE.Bone;
+  leftArm?: THREE.Bone;
+  rightArm?: THREE.Bone;
+  leftForeArm?: THREE.Bone;
+  rightForeArm?: THREE.Bone;
 }
 
 type MPMessage =
@@ -40,13 +60,17 @@ export class MultiplayerManager {
   private name = "";
   private connected = false;
   private reconnectTimer = 0;
-  private moveThrottle = 0;
 
   private localPos = new THREE.Vector3();
   private localYaw = 0;
   private localPitch = 0;
   private localHealth = 100;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  private fbxTemplate: THREE.Group | null = null;
+  private fbxScale = 1;
+  private fbxPending: PlayerInfo[] = [];
+  private fbxReady = false;
 
   remotePlayers = new Map<string, RemotePlayer>();
   private playerStats = new Map<string, { name: string; kills: number; deaths: number }>();
@@ -58,6 +82,37 @@ export class MultiplayerManager {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+    this._loadFbx();
+  }
+
+  private _loadFbx() {
+    const loader = new FBXLoader();
+    loader.load(
+      "/player.fbx",
+      (fbx) => {
+        fbx.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+        const box = new THREE.Box3().setFromObject(fbx);
+        const height = box.max.y - box.min.y;
+        this.fbxScale = height > 0 ? 1.85 / height : 0.01;
+        fbx.scale.setScalar(this.fbxScale);
+        fbx.position.y = -(box.min.y * this.fbxScale);
+        this.fbxTemplate = fbx;
+        this.fbxReady = true;
+        for (const info of this.fbxPending) this._addRemotePlayer(info);
+        this.fbxPending = [];
+      },
+      undefined,
+      () => {
+        this.fbxReady = true;
+        for (const info of this.fbxPending) this._addRemotePlayer(info);
+        this.fbxPending = [];
+      }
+    );
   }
 
   connect(room: string, name: string) {
@@ -102,13 +157,8 @@ export class MultiplayerManager {
       } catch { /* ignore */ }
     };
 
-    this.ws.onclose = () => {
-      this.connected = false;
-    };
-
-    this.ws.onerror = () => {
-      this.connected = false;
-    };
+    this.ws.onclose = () => { this.connected = false; };
+    this.ws.onerror = () => { this.connected = false; };
   }
 
   private _handleMessage(msg: MPMessage) {
@@ -127,13 +177,13 @@ export class MultiplayerManager {
     else if (msg.type === "player_move") {
       const rp = this.remotePlayers.get(msg.id);
       if (rp) {
+        rp.prevPosition.copy(rp.position);
         rp.position.set(msg.x, msg.y, msg.z);
         rp.yaw = msg.yaw;
         rp.pitch = msg.pitch;
         rp.health = msg.health;
         rp.lastUpdate = performance.now();
         if (rp.firstUpdate) {
-          // Snap to real position immediately on first update
           rp.mesh.position.set(msg.x, msg.y - 2.0, msg.z);
           rp.mesh.visible = rp.health > 0;
           rp.firstUpdate = false;
@@ -151,12 +201,11 @@ export class MultiplayerManager {
       const rp = this.remotePlayers.get(msg.id);
       if (rp) {
         rp.health = 0;
-        rp.mesh.visible = false;
+        rp.animState = "dead";
         this._updatePlayerUI(rp);
         const isLocalKiller = msg.killerId === this.localId;
         const killerRp = this.remotePlayers.get(msg.killerId);
         const killerName = isLocalKiller ? this.name : (killerRp?.name ?? "Unknown");
-        // Track stats
         const ks = isLocalKiller ? this.playerStats.get(this.localId) : this.playerStats.get(msg.killerId);
         if (ks) ks.kills++;
         const ds = this.playerStats.get(msg.id);
@@ -169,8 +218,10 @@ export class MultiplayerManager {
       const rp = this.remotePlayers.get(msg.id);
       if (rp) {
         rp.health = 100;
+        rp.animState = "idle";
         rp.position.set(msg.x, msg.y, msg.z);
         rp.mesh.visible = true;
+        this._resetBones(rp);
         this._updatePlayerUI(rp);
       }
     }
@@ -182,6 +233,44 @@ export class MultiplayerManager {
     else if (msg.type === "chat_msg") {
       this.onChatMessage?.(msg.name, msg.text);
     }
+  }
+
+  private _findBones(group: THREE.Group): Bones {
+    const result: Bones = {};
+    const nameMap: Record<string, keyof Bones> = {
+      hips: "hips", hip: "hips",
+      spine: "spine",
+      head: "head",
+      leftupleg: "leftUpLeg", "left upper leg": "leftUpLeg", leftthigh: "leftUpLeg",
+      rightupleg: "rightUpLeg", "right upper leg": "rightUpLeg", rightthigh: "rightUpLeg",
+      leftleg: "leftLeg", leftshin: "leftLeg", leftknee: "leftLeg",
+      rightleg: "rightLeg", rightshin: "rightLeg", rightknee: "rightLeg",
+      leftarm: "leftArm", leftshoulder: "leftArm", "left arm": "leftArm",
+      rightarm: "rightArm", rightshoulder: "rightArm", "right arm": "rightArm",
+      leftforearm: "leftForeArm", "left forearm": "leftForeArm", leftelbow: "leftForeArm",
+      rightforearm: "rightForeArm", "right forearm": "rightForeArm", rightelbow: "rightForeArm",
+    };
+
+    group.traverse((obj) => {
+      if (!(obj instanceof THREE.Bone)) return;
+      const key = obj.name.toLowerCase().replace(/mixamorig[:\s]*/gi, "").replace(/[\s_-]/g, "");
+      const mapped = nameMap[key];
+      if (mapped && !result[mapped]) {
+        (result as Record<string, THREE.Bone>)[mapped] = obj;
+      }
+    });
+    return result;
+  }
+
+  private _resetBones(rp: RemotePlayer) {
+    const b = rp.bones;
+    const zero = new THREE.Euler(0, 0, 0);
+    const setRot = (bone: THREE.Bone | undefined) => { if (bone) bone.rotation.copy(zero); };
+    setRot(b.hips); setRot(b.spine); setRot(b.head);
+    setRot(b.leftUpLeg); setRot(b.rightUpLeg);
+    setRot(b.leftLeg); setRot(b.rightLeg);
+    setRot(b.leftArm); setRot(b.rightArm);
+    setRot(b.leftForeArm); setRot(b.rightForeArm);
   }
 
   private _makeNameCanvas(name: string): HTMLCanvasElement {
@@ -200,47 +289,52 @@ export class MultiplayerManager {
     return c;
   }
 
-  private _addRemotePlayer(info: PlayerInfo) {
-    if (this.remotePlayers.has(info.id)) return;
+  private _makeNameSprite(name: string, box: THREE.Box3): THREE.Sprite {
+    const canvas = this._makeNameCanvas(name);
+    const tex = new THREE.CanvasTexture(canvas);
+    const spriteMat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
+    const sprite = new THREE.Sprite(spriteMat);
+    const top = box.max.y + 0.35;
+    sprite.position.set(0, top, 0);
+    sprite.scale.set(1.4, 0.35, 1);
+    return sprite;
+  }
 
+  private _makeHealthBars(box: THREE.Box3): { hb: THREE.Mesh; hbBg: THREE.Mesh } {
+    const barY = box.max.y + 0.1;
+    const hbBgMat = new THREE.MeshBasicMaterial({ color: 0x440000 });
+    const hbBg = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbBgMat);
+    hbBg.position.set(0, barY, 0);
+
+    const hbMat = new THREE.MeshBasicMaterial({ color: 0x00ff55 });
+    const hb = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbMat);
+    hb.position.set(0, barY, 0.001);
+    return { hb, hbBg };
+  }
+
+  private _buildFallbackMesh(info: PlayerInfo): { group: THREE.Group; hb: THREE.Mesh; hbBg: THREE.Mesh; sprite: THREE.Sprite } {
     const group = new THREE.Group();
-
-    // Body (capsule-like — use cylinder + sphere)
     const bodyMat = new THREE.MeshBasicMaterial({ color: 0xff3300 });
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 1.2, 10), bodyMat);
     body.position.y = 0.6;
     group.add(body);
-
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), new THREE.MeshBasicMaterial({ color: 0xff6633 }));
     head.position.y = 1.55;
     group.add(head);
-
-    // Team color band
     const bandMat = new THREE.MeshBasicMaterial({ color: 0xff9900 });
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.12, 10), bandMat);
     band.position.y = 1.0;
     group.add(band);
 
-    // Direction arrow (shows facing direction)
-    const arrowMat = new THREE.MeshBasicMaterial({ color: 0xffff00 });
-    const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.35, 6), arrowMat);
-    arrow.rotation.x = Math.PI / 2;
-    arrow.position.set(0, 1.2, -0.45);
-    group.add(arrow);
-
-    // Health bar background
     const hbBgMat = new THREE.MeshBasicMaterial({ color: 0x440000 });
     const hbBg = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbBgMat);
     hbBg.position.set(0, 2.2, 0);
     group.add(hbBg);
-
-    // Health bar fill
     const hbMat = new THREE.MeshBasicMaterial({ color: 0x00ff55 });
     const hb = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.1), hbMat);
     hb.position.set(0, 2.2, 0.001);
     group.add(hb);
 
-    // Name sprite
     const canvas = this._makeNameCanvas(info.name);
     const tex = new THREE.CanvasTexture(canvas);
     const spriteMat = new THREE.SpriteMaterial({ map: tex, depthTest: false });
@@ -249,18 +343,54 @@ export class MultiplayerManager {
     sprite.scale.set(1.4, 0.35, 1);
     group.add(sprite);
 
-    // Scale up slightly for better visibility
     group.scale.setScalar(1.15);
-    // Show immediately — join packet already has valid position
     group.position.set(info.x, info.y - 2.0, info.z);
     group.rotation.y = -(info.yaw ?? 0);
     group.visible = (info.health ?? 100) > 0;
+    return { group, hb, hbBg, sprite };
+  }
+
+  private _addRemotePlayer(info: PlayerInfo) {
+    if (this.remotePlayers.has(info.id)) return;
+
+    if (!this.fbxReady) {
+      if (!this.fbxPending.find(p => p.id === info.id)) this.fbxPending.push(info);
+      return;
+    }
+
+    let group: THREE.Group;
+    let hb: THREE.Mesh;
+    let hbBg: THREE.Mesh;
+    let sprite: THREE.Sprite;
+    let bones: Bones = {};
+    let usingFbx = false;
+
+    if (this.fbxTemplate) {
+      group = this.fbxTemplate.clone(true) as THREE.Group;
+      group.position.set(info.x, info.y - 2.0, info.z);
+      group.rotation.y = -(info.yaw ?? 0);
+      group.visible = (info.health ?? 100) > 0;
+
+      const box = new THREE.Box3().setFromObject(group);
+      const { hb: _hb, hbBg: _hbBg } = this._makeHealthBars(box);
+      hb = _hb; hbBg = _hbBg;
+      group.add(hbBg);
+      group.add(hb);
+      sprite = this._makeNameSprite(info.name, box);
+      group.add(sprite);
+      bones = this._findBones(group);
+      usingFbx = true;
+    } else {
+      const fb = this._buildFallbackMesh(info);
+      group = fb.group; hb = fb.hb; hbBg = fb.hbBg; sprite = fb.sprite;
+    }
 
     const rp: RemotePlayer = {
       id: info.id,
       name: info.name,
       health: info.health ?? 100,
       position: new THREE.Vector3(info.x, info.y, info.z),
+      prevPosition: new THREE.Vector3(info.x, info.y, info.z),
       yaw: info.yaw ?? 0,
       pitch: info.pitch ?? 0,
       mesh: group,
@@ -269,6 +399,10 @@ export class MultiplayerManager {
       healthBarBg: hbBg,
       lastUpdate: performance.now(),
       firstUpdate: false,
+      animTime: 0,
+      animState: "idle",
+      bones,
+      usingFbx,
     };
 
     this.scene.add(group);
@@ -277,6 +411,51 @@ export class MultiplayerManager {
       this.playerStats.set(info.id, { name: info.name, kills: 0, deaths: 0 });
     }
     this._updatePlayerUI(rp);
+  }
+
+  private _animatePlayer(rp: RemotePlayer, dt: number) {
+    if (!rp.usingFbx) return;
+    const b = rp.bones;
+
+    if (rp.animState === "dead") {
+      rp.animTime = Math.min(rp.animTime + dt * 2.5, Math.PI / 2);
+      if (b.spine) b.spine.rotation.x = rp.animTime;
+      if (b.hips)  b.hips.rotation.x  = rp.animTime * 0.5;
+      rp.mesh.visible = false;
+      return;
+    }
+
+    const moved = rp.position.distanceTo(rp.prevPosition);
+    const isWalking = moved > 0.02;
+    rp.animState = isWalking ? "walk" : "idle";
+
+    rp.animTime += dt * (isWalking ? 5.5 : 1.0);
+    const t = rp.animTime;
+
+    if (isWalking) {
+      const swing = Math.sin(t) * 0.45;
+      const knee  = Math.max(0, Math.sin(t + 0.4)) * 0.6;
+      if (b.leftUpLeg)  b.leftUpLeg.rotation.x  =  swing;
+      if (b.rightUpLeg) b.rightUpLeg.rotation.x = -swing;
+      if (b.leftLeg)    b.leftLeg.rotation.x    =  knee;
+      if (b.rightLeg)   b.rightLeg.rotation.x   =  Math.max(0, Math.sin(t + 0.4 + Math.PI)) * 0.6;
+      if (b.leftArm)    b.leftArm.rotation.x    = -swing * 0.55;
+      if (b.rightArm)   b.rightArm.rotation.x   =  swing * 0.55;
+      if (b.leftForeArm)  b.leftForeArm.rotation.x  = 0.2 + swing * 0.2;
+      if (b.rightForeArm) b.rightForeArm.rotation.x = 0.2 - swing * 0.2;
+      if (b.spine) b.spine.rotation.y = -Math.sin(t) * 0.06;
+      if (b.hips)  b.hips.rotation.y  =  Math.sin(t) * 0.08;
+    } else {
+      const breath = Math.sin(t) * 0.018;
+      if (b.spine) b.spine.rotation.x = breath;
+      if (b.head)  b.head.rotation.y  = Math.sin(t * 0.6) * 0.04;
+      if (b.leftArm)  b.leftArm.rotation.x  = 0.08;
+      if (b.rightArm) b.rightArm.rotation.x = 0.08;
+      if (b.leftUpLeg)  b.leftUpLeg.rotation.x  = 0;
+      if (b.rightUpLeg) b.rightUpLeg.rotation.x = 0;
+      if (b.leftLeg)  b.leftLeg.rotation.x  = 0;
+      if (b.rightLeg) b.rightLeg.rotation.x = 0;
+    }
   }
 
   private _updatePlayerUI(rp: RemotePlayer) {
@@ -305,7 +484,6 @@ export class MultiplayerManager {
   }
 
   update(dt: number, localPos: THREE.Vector3, localYaw: number, localPitch: number, localHealth: number) {
-    // Always cache local state so the heartbeat interval can send it
     this.localPos.copy(localPos);
     this.localYaw = localYaw;
     this.localPitch = localPitch;
@@ -320,13 +498,11 @@ export class MultiplayerManager {
       return;
     }
 
-    // Update remote player mesh positions (interpolated)
     const now = performance.now();
     for (const rp of this.remotePlayers.values()) {
-      if (rp.firstUpdate) continue; // not yet positioned, stay hidden
+      if (rp.firstUpdate) continue;
       const age = (now - rp.lastUpdate) / 1000;
       const target = new THREE.Vector3(rp.position.x, rp.position.y - 2.0, rp.position.z);
-      // Snap if very far off (e.g. after respawn), lerp otherwise
       const dist = rp.mesh.position.distanceTo(target);
       if (dist > 10) {
         rp.mesh.position.copy(target);
@@ -334,9 +510,14 @@ export class MultiplayerManager {
         rp.mesh.position.lerp(target, Math.min(1, dt * 16));
       }
       rp.mesh.rotation.y = -rp.yaw;
-      // Hide if stale (>20s no update — generous to survive tab focus loss) or dead
-      if (age > 20 || rp.health <= 0) rp.mesh.visible = false;
-      else rp.mesh.visible = true;
+
+      this._animatePlayer(rp, dt);
+
+      if (age > 20 || rp.health <= 0) {
+        if (rp.animState !== "dead") rp.mesh.visible = false;
+      } else {
+        rp.mesh.visible = true;
+      }
     }
   }
 
@@ -366,25 +547,17 @@ export class MultiplayerManager {
 
     for (const rp of this.remotePlayers.values()) {
       if (rp.health <= 0 || rp.firstUpdate || !rp.mesh.visible) continue;
-
-      // Check body sphere (center at y+1.0 from feet, radius 0.45)
       const bodyCentre = rp.position.clone().add(new THREE.Vector3(0, -0.9, 0));
-      const bodyDist = ray.distanceToPoint(bodyCentre);
-
-      // Check head sphere (center at y+1.55-2.0=-0.45 from mesh, but rp.position is raw)
       const headCentre = rp.position.clone().add(new THREE.Vector3(0, -0.45, 0));
-      const headDist = ray.distanceToPoint(headCentre);
-
       const toBody = bodyCentre.clone().sub(origin);
       const along = toBody.dot(dir.normalize());
       if (along < 0 || along > maxDist) continue;
-
+      const headDist = ray.distanceToPoint(headCentre);
+      const bodyDist = ray.distanceToPoint(bodyCentre);
       if (headDist < 0.35) {
-        const d = along;
-        if (!best || d < best.dist) best = { id: rp.id, headshot: true, dist: d };
+        if (!best || along < best.dist) best = { id: rp.id, headshot: true, dist: along };
       } else if (bodyDist < 0.45) {
-        const d = along;
-        if (!best || d < best.dist) best = { id: rp.id, headshot: false, dist: d };
+        if (!best || along < best.dist) best = { id: rp.id, headshot: false, dist: along };
       }
     }
 
@@ -409,9 +582,7 @@ export class MultiplayerManager {
     this.localId = "";
   }
 
-  getPlayerCount(): number {
-    return this.remotePlayers.size + (this.localId ? 1 : 0);
-  }
+  getPlayerCount(): number { return this.remotePlayers.size + (this.localId ? 1 : 0); }
 
   recordLocalDeath() {
     const s = this.playerStats.get(this.localId);
