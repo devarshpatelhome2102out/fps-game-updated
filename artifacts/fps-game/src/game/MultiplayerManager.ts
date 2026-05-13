@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
+import { clone as skeletonClone } from "three/examples/jsm/utils/SkeletonUtils.js";
 
 export interface RemotePlayer {
   id: string;
@@ -122,10 +123,11 @@ export class MultiplayerManager {
       const visible = rp.mesh.visible;
       this.scene.remove(rp.mesh);
 
-      const group = this.fbxTemplate.clone(true) as THREE.Group;
+      const group = skeletonClone(this.fbxTemplate) as THREE.Group;
       group.position.copy(pos);
       group.rotation.y = rotY;
       group.visible = visible;
+      group.updateWorldMatrix(true, true);
       const box = new THREE.Box3().setFromObject(group);
       const { hb, hbBg } = this._makeHealthBars(box);
       const sprite = this._makeNameSprite(rp.name, box);
@@ -390,7 +392,7 @@ export class MultiplayerManager {
     let usingFbx = false;
 
     if (this.fbxTemplate) {
-      group = this.fbxTemplate.clone(true) as THREE.Group;
+      group = skeletonClone(this.fbxTemplate) as THREE.Group;
       group.position.set(info.x, info.y - 2.0, info.z);
       group.rotation.y = -(info.yaw ?? 0);
       group.visible = (info.health ?? 100) > 0;
