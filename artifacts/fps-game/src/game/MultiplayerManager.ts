@@ -120,6 +120,12 @@ export class MultiplayerManager {
       this.playerStats.set(this.localId, { name: this.name, kills: 0, deaths: 0 });
       for (const p of msg.players) this._addRemotePlayer(p);
       this.onPlayerCountChanged?.(this.remotePlayers.size + 1);
+      // Immediately broadcast our position so others see us without waiting for the heartbeat
+      this._send({
+        type: "move",
+        x: this.localPos.x, y: this.localPos.y, z: this.localPos.z,
+        yaw: this.localYaw, pitch: this.localPitch, health: this.localHealth,
+      });
     }
 
     else if (msg.type === "player_join") {
@@ -251,7 +257,7 @@ export class MultiplayerManager {
     group.scale.setScalar(1.0);
     const feetY = info.y - PLAYER_FEET_OFFSET;
     group.position.set(info.x, feetY, info.z);
-    group.rotation.y = -(info.yaw ?? 0);
+    group.rotation.y = Math.PI - (info.yaw ?? 0);
     group.visible = (info.health ?? 100) > 0;
     return { group, hb, hbBg, sprite };
   }
@@ -277,10 +283,11 @@ export class MultiplayerManager {
         hb = _hb; hbBg = _hbBg;
         sprite = this._makeNameSprite(info.name);
 
-        inst.group.position.set(info.x, feetY + loader.yOffset, info.z);
+        // FBX sits at local yOffset only — outer group carries the world position
+        inst.group.position.set(0, loader.yOffset, 0);
         group.add(inst.group, hbBg, hb, sprite);
-        group.position.set(0, 0, 0);
-        group.rotation.y = -(info.yaw ?? 0);
+        group.position.set(info.x, feetY, info.z);
+        group.rotation.y = Math.PI - (info.yaw ?? 0);
         group.visible = (info.health ?? 100) > 0;
 
         charInstance = inst;
@@ -340,13 +347,15 @@ export class MultiplayerManager {
     this.scene.remove(oldMesh);
 
     const feetY = rp.position.y - PLAYER_FEET_OFFSET;
-    inst.group.position.set(rp.position.x, feetY + loader.yOffset, rp.position.z);
+    // FBX at local yOffset, outer group carries world position
+    inst.group.position.set(0, loader.yOffset, 0);
 
     const group = new THREE.Group();
     const { hb, hbBg } = this._makeHealthBars();
     const sprite = this._makeNameSprite(rp.name);
     group.add(inst.group, hbBg, hb, sprite);
-    group.rotation.y = -rp.yaw;
+    group.position.set(rp.position.x, feetY, rp.position.z);
+    group.rotation.y = Math.PI - rp.yaw;
     group.visible = rp.health > 0;
 
     rp.mesh = group;
@@ -460,37 +469,26 @@ export class MultiplayerManager {
       const age = (now - rp.lastUpdate) / 1000;
       const feetY = rp.position.y - PLAYER_FEET_OFFSET;
 
+      // Move outer group (rp.mesh) to world position — FBX stays at local (0, yOffset, 0)
+      const targetX = rp.position.x;
+      const targetZ = rp.position.z;
+      const meshPos = rp.mesh.position;
+      const dist = Math.hypot(targetX - meshPos.x, targetZ - meshPos.z);
+      if (dist > 10) {
+        rp.mesh.position.set(targetX, feetY, targetZ);
+      } else {
+        rp.mesh.position.set(
+          THREE.MathUtils.lerp(meshPos.x, targetX, Math.min(1, dt * 16)),
+          THREE.MathUtils.lerp(meshPos.y, feetY,   Math.min(1, dt * 16)),
+          THREE.MathUtils.lerp(meshPos.z, targetZ, Math.min(1, dt * 16)),
+        );
+      }
+      rp.mesh.rotation.y = Math.PI - rp.yaw;
+
       if (rp.usingFbx && rp.charInstance) {
-        const targetX = rp.position.x;
-        const targetZ = rp.position.z;
-        const targetY = feetY + loader.yOffset;
-
-        const instPos = rp.charInstance.group.position;
-        const dist = Math.hypot(targetX - instPos.x, targetZ - instPos.z);
-        if (dist > 10) {
-          rp.charInstance.group.position.set(targetX, targetY, targetZ);
-        } else {
-          rp.charInstance.group.position.set(
-            THREE.MathUtils.lerp(instPos.x, targetX, Math.min(1, dt * 16)),
-            THREE.MathUtils.lerp(instPos.y, targetY, Math.min(1, dt * 16)),
-            THREE.MathUtils.lerp(instPos.z, targetZ, Math.min(1, dt * 16)),
-          );
-        }
-        rp.charInstance.group.rotation.y = -rp.yaw;
-
         const newAnimState = this._determineAnimState(rp, dt);
         this._applyAnimState(rp, newAnimState);
-
         rp.charInstance.update(dt);
-      } else {
-        const target = new THREE.Vector3(rp.position.x, feetY, rp.position.z);
-        const dist = rp.mesh.position.distanceTo(target);
-        if (dist > 10) {
-          rp.mesh.position.copy(target);
-        } else {
-          rp.mesh.position.lerp(target, Math.min(1, dt * 16));
-        }
-        rp.mesh.rotation.y = -rp.yaw;
       }
 
       if (age > 20 || rp.health <= 0) {

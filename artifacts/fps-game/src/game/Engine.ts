@@ -60,6 +60,13 @@ export class Engine {
   onPlayerCountChanged: ((count: number) => void) | null = null;
   onBoundaryDeath:   (() => void) | null = null;
   onKillFeed:        ((killerName: string, victimName: string, isLocalKiller: boolean) => void) | null = null;
+  onLoadProgress:    ((mapPct: number, charPct: number) => void) | null = null;
+  onFullyLoaded:     (() => void) | null = null;
+
+  private _mapLoaded  = false;
+  private _charLoaded = false;
+  private _mapPct     = 0;
+  private _charPct    = 0;
 
   private prevKills = 0;
   private multiKillQueue: number[] = [];
@@ -198,7 +205,29 @@ export class Engine {
       this.onKillFeed?.(killerName, victimName, isLocalKiller);
     };
 
-    CharacterLoader.get().preload();
+    this.gameMap.onProgress = (pct) => {
+      this._mapPct = pct;
+      this.onLoadProgress?.(this._mapPct, this._charPct);
+    };
+    this.gameMap.onLoaded = () => {
+      this._mapLoaded = true;
+      this._mapPct = 1;
+      this.onLoadProgress?.(1, this._charPct);
+      this._checkFullyLoaded();
+    };
+
+    CharacterLoader.get().preload(
+      () => {
+        this._charLoaded = true;
+        this._charPct = 1;
+        this.onLoadProgress?.(this._mapPct, 1);
+        this._checkFullyLoaded();
+      },
+      (pct) => {
+        this._charPct = pct;
+        this.onLoadProgress?.(this._mapPct, this._charPct);
+      },
+    );
 
     this.setupLighting();
     this.buildSkyDome();
@@ -306,6 +335,12 @@ export class Engine {
     const skyTex = new THREE.CanvasTexture(c);
     const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false });
     this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(500, 48, 24), skyMat));
+  }
+
+  private _checkFullyLoaded() {
+    if (this._mapLoaded && this._charLoaded) {
+      this.onFullyLoaded?.();
+    }
   }
 
   setSensitivity(s: number)      { this.player.setSensitivity(s); }

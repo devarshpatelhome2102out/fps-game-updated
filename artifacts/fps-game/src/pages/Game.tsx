@@ -766,6 +766,9 @@ export default function Game() {
   const [boundaryWarning, setBoundaryWarning] = useState(false);
   const [killFeed, setKillFeed] = useState<{ id: number; killer: string; victim: string; isLocal: boolean; ts: number }[]>([]);
   const [eliminatedFlash, setEliminatedFlash] = useState<string | null>(null);
+  const [loadMapPct,  setLoadMapPct]  = useState(0);
+  const [loadCharPct, setLoadCharPct] = useState(0);
+  const [fullyLoaded, setFullyLoaded] = useState(false);
 
   const recentKillsRef = useRef<number[]>([]);
   const pointsRef = useRef(0);
@@ -845,6 +848,14 @@ export default function Game() {
     engine.setScopedMultiplier(scopedMult);
     engineRef.current = engine;
     engine.setPrimaryWeapon(primary);
+
+    engine.onLoadProgress = (mapPct, charPct) => {
+      setLoadMapPct(mapPct);
+      setLoadCharPct(charPct);
+    };
+    engine.onFullyLoaded = () => {
+      setFullyLoaded(true);
+    };
 
     engine.onPauseRequested = () => {
       setPaused(p => { const next = !p; if (next) document.exitPointerLock(); return next; });
@@ -982,6 +993,7 @@ export default function Game() {
     setNearbyDrop(false); setPickupFlash(null);
     setMpPlayerCount(1); setBoundaryWarning(false);
     setKillFeed([]); setEliminatedFlash(null);
+    setLoadMapPct(0); setLoadCharPct(0); setFullyLoaded(false);
     const finalCode = code ?? genRoomCode();
     if (code) setRoomCode(code); else setRoomCode(finalCode);
     setScreen("playing");
@@ -1187,9 +1199,64 @@ export default function Game() {
   }
 
   // ── PLAYING ─────────────────────────────────────────────────────────────────
+  const loadingTotalPct = Math.round(((loadMapPct + loadCharPct) / 2) * 100);
+
   return (
     <div className="relative w-full h-screen bg-black overflow-hidden select-none">
-      <canvas ref={canvasRef} className="w-full h-full block" style={{ cursor: locked ? "none" : "default" }} />
+      <canvas
+        ref={canvasRef}
+        className="w-full h-full block"
+        style={{ cursor: locked && fullyLoaded ? "none" : "default" }}
+        onClick={() => {
+          if (!fullyLoaded) return;
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          try { (canvas.requestPointerLock as any)({ unadjustedMovement: true }); }
+          catch { canvas.requestPointerLock(); }
+        }}
+      />
+
+      {/* Loading overlay — blocks input until map + characters are ready */}
+      {!fullyLoaded && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center font-mono select-none"
+          style={{ zIndex: 200, background: "rgba(0,0,0,0.88)", backdropFilter: "blur(8px)" }}>
+          <div style={{ fontSize: "clamp(1.8rem,5vw,3rem)", fontWeight: 900, color: "#00ff55", letterSpacing: "-0.02em", textShadow: "0 0 40px rgba(0,255,85,0.7)", marginBottom: "2.5rem" }}>
+            WAR ZONE
+          </div>
+
+          <div style={{ width: "min(420px, 80vw)", marginBottom: "1.2rem" }}>
+            {/* Map bar */}
+            <div className="flex justify-between mb-1" style={{ fontSize: "0.62rem", letterSpacing: "0.2em", color: "rgba(0,255,85,0.55)" }}>
+              <span>MAP</span>
+              <span>{Math.round(loadMapPct * 100)}%</span>
+            </div>
+            <div style={{ height: "5px", background: "rgba(255,255,255,0.07)", borderRadius: "3px", overflow: "hidden", marginBottom: "0.75rem" }}>
+              <div style={{ height: "100%", width: `${loadMapPct * 100}%`, background: "linear-gradient(90deg,#00cc44,#00ff88)", borderRadius: "3px", transition: "width 0.3s ease" }} />
+            </div>
+
+            {/* Character bar */}
+            <div className="flex justify-between mb-1" style={{ fontSize: "0.62rem", letterSpacing: "0.2em", color: "rgba(0,255,85,0.55)" }}>
+              <span>CHARACTERS</span>
+              <span>{Math.round(loadCharPct * 100)}%</span>
+            </div>
+            <div style={{ height: "5px", background: "rgba(255,255,255,0.07)", borderRadius: "3px", overflow: "hidden", marginBottom: "1.2rem" }}>
+              <div style={{ height: "100%", width: `${loadCharPct * 100}%`, background: "linear-gradient(90deg,#0088ff,#00ccff)", borderRadius: "3px", transition: "width 0.3s ease" }} />
+            </div>
+
+            {/* Combined bar */}
+            <div style={{ height: "8px", background: "rgba(255,255,255,0.05)", borderRadius: "4px", overflow: "hidden", border: "1px solid rgba(0,255,85,0.12)" }}>
+              <div style={{ height: "100%", width: `${loadingTotalPct}%`, background: "linear-gradient(90deg,#00cc44,#00ff88)", borderRadius: "4px", transition: "width 0.3s ease", boxShadow: "0 0 12px rgba(0,255,85,0.4)" }} />
+            </div>
+            <div className="text-center mt-2" style={{ fontSize: "0.75rem", fontWeight: 700, color: "rgba(0,255,85,0.7)", letterSpacing: "0.25em" }}>
+              {loadingTotalPct}%
+            </div>
+          </div>
+
+          <div style={{ fontSize: "0.6rem", letterSpacing: "0.4em", color: "rgba(255,255,255,0.2)", animation: "pulse 1.5s ease-in-out infinite" }}>
+            LOADING…
+          </div>
+        </div>
+      )}
 
       <div ref={HUDrefs.damage} className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(ellipse 100% 100% at 50% 50%, transparent 55%, rgba(220,0,0,0.65) 100%)", opacity: 0, transition: "opacity 0.1s", zIndex: 40 }} />
 

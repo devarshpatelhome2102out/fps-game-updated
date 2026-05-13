@@ -183,30 +183,36 @@ export class CharacterLoader {
   private _failed = false;
   private _started = false;
   private _callbacks: Array<() => void> = [];
+  private _progressCallbacks: Array<(pct: number) => void> = [];
+
+  private _loadedCount = 0;
+  private _totalCount = 0;
 
   static get(): CharacterLoader {
     if (!this._inst) this._inst = new CharacterLoader();
     return this._inst;
   }
 
-  get ready() {
-    return this._ready;
-  }
-  get failed() {
-    return this._failed;
-  }
-  get yOffset() {
-    return this._yOffset;
+  get ready() { return this._ready; }
+  get failed() { return this._failed; }
+  get yOffset() { return this._yOffset; }
+  get loadProgress(): number {
+    return this._totalCount > 0 ? this._loadedCount / this._totalCount : 0;
   }
 
-  preload(onDone?: () => void) {
+  preload(onDone?: () => void, onProgress?: (pct: number) => void) {
     if (this._ready) {
       onDone?.();
+      onProgress?.(1);
       return;
     }
     if (onDone) this._callbacks.push(onDone);
+    if (onProgress) this._progressCallbacks.push(onProgress);
     if (this._started) return;
     this._started = true;
+
+    const animCount = Object.keys(ANIM_FILES).length;
+    this._totalCount = 1 + animCount;
 
     const loader = new FBXLoader();
     loader.load(
@@ -230,15 +236,24 @@ export class CharacterLoader {
         this._yOffset = -box2.min.y;
 
         this.template = fbx;
+        this._loadedCount++;
+        this._fireProgress();
         this._loadAnims();
       },
       undefined,
       () => {
         this._failed = true;
         this._ready = true;
+        this._loadedCount = this._totalCount;
+        this._fireProgress();
         this._fire();
       },
     );
+  }
+
+  private _fireProgress() {
+    const pct = this._totalCount > 0 ? this._loadedCount / this._totalCount : 0;
+    this._progressCallbacks.forEach((cb) => cb(pct));
   }
 
   private _loadAnims() {
@@ -247,6 +262,8 @@ export class CharacterLoader {
     let left = entries.length;
 
     const done = () => {
+      this._loadedCount++;
+      this._fireProgress();
       if (--left === 0) {
         this._ready = true;
         this._fire();
