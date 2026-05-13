@@ -42,6 +42,12 @@ export class MultiplayerManager {
   private reconnectTimer = 0;
   private moveThrottle = 0;
 
+  private localPos = new THREE.Vector3();
+  private localYaw = 0;
+  private localPitch = 0;
+  private localHealth = 100;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+
   remotePlayers = new Map<string, RemotePlayer>();
   private playerStats = new Map<string, { name: string; kills: number; deaths: number }>();
 
@@ -61,6 +67,19 @@ export class MultiplayerManager {
     this._openSocket();
   }
 
+  private _startHeartbeat() {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = setInterval(() => {
+      if (this.connected && this.localId) {
+        this._send({
+          type: "move",
+          x: this.localPos.x, y: this.localPos.y, z: this.localPos.z,
+          yaw: this.localYaw, pitch: this.localPitch, health: this.localHealth,
+        });
+      }
+    }, 80);
+  }
+
   private _openSocket() {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${proto}//${window.location.host}/api/ws`;
@@ -73,6 +92,7 @@ export class MultiplayerManager {
     this.ws.onopen = () => {
       this.connected = true;
       this._send({ type: "join", room: this.room, name: this.name });
+      this._startHeartbeat();
     };
 
     this.ws.onmessage = (ev) => {
@@ -285,6 +305,12 @@ export class MultiplayerManager {
   }
 
   update(dt: number, localPos: THREE.Vector3, localYaw: number, localPitch: number, localHealth: number) {
+    // Always cache local state so the heartbeat interval can send it
+    this.localPos.copy(localPos);
+    this.localYaw = localYaw;
+    this.localPitch = localPitch;
+    this.localHealth = localHealth;
+
     if (!this.connected) {
       this.reconnectTimer -= dt;
       if (this.reconnectTimer <= 0) {
@@ -292,17 +318,6 @@ export class MultiplayerManager {
         if (this.room) this._openSocket();
       }
       return;
-    }
-
-    // Throttle position sends to ~20/s
-    this.moveThrottle += dt;
-    if (this.moveThrottle >= 0.05) {
-      this.moveThrottle = 0;
-      this._send({
-        type: "move",
-        x: localPos.x, y: localPos.y, z: localPos.z,
-        yaw: localYaw, pitch: localPitch, health: localHealth,
-      });
     }
 
     // Update remote player mesh positions (interpolated)
@@ -319,8 +334,8 @@ export class MultiplayerManager {
         rp.mesh.position.lerp(target, Math.min(1, dt * 16));
       }
       rp.mesh.rotation.y = -rp.yaw;
-      // Hide if stale (>6s no update) or dead
-      if (age > 6 || rp.health <= 0) rp.mesh.visible = false;
+      // Hide if stale (>20s no update — generous to survive tab focus loss) or dead
+      if (age > 20 || rp.health <= 0) rp.mesh.visible = false;
       else rp.mesh.visible = true;
     }
   }
@@ -383,6 +398,7 @@ export class MultiplayerManager {
   }
 
   disconnect() {
+    if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; }
     for (const id of [...this.remotePlayers.keys()]) this._removeRemotePlayer(id);
     if (this.ws) {
       this.ws.onclose = null;
