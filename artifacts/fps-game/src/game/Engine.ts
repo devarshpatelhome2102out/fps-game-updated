@@ -181,6 +181,7 @@ export class Engine {
         this.deadReported = true;
         this.mp.sendDead(_attackerId);
         this.mp.recordLocalDeath();
+        this.player.deaths++;          // keep HUD K/D in sync
         this.onLocalPlayerDied?.();
       }
     };
@@ -188,7 +189,11 @@ export class Engine {
     this.mp.onChatMessage = (name, text) => { this.onChatMessage?.(name, text); };
     this.mp.onPlayerCountChanged = (count) => { this.onPlayerCountChanged?.(count); };
     this.mp.onPlayerKilled = (killerName, victimName, isLocalKiller) => {
-      if (isLocalKiller) this.mp.recordLocalKill();
+      if (isLocalKiller) {
+        this.mp.recordLocalKill();
+        this.player.kills++;           // keep HUD K/D in sync
+        this.onKill?.(this.player.kills, false);
+      }
       this.onKillFeed?.(killerName, victimName, isLocalKiller);
     };
 

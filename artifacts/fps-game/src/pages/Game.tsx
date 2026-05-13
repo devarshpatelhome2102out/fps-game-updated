@@ -919,6 +919,10 @@ export default function Game() {
         setEliminatedFlash(victimName);
         setTimeout(() => setEliminatedFlash(null), 2200);
       }
+      // Refresh leaderboard data whenever a kill happens in multiplayer
+      if (engineRef.current && mode === "multiplayer") {
+        setMpLeaderboard(engineRef.current.getMpLeaderboard());
+      }
     };
 
     engine.onWeaponPickup = (type) => {

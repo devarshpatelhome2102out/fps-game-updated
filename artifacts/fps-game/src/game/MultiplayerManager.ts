@@ -50,7 +50,7 @@ type MPMessage =
 interface PlayerInfo {
   id: string; name: string;
   x: number; y: number; z: number;
-  yaw: number; pitch: number; health: number;
+  yaw: number; pitch?: number; health: number;
 }
 
 export class MultiplayerManager {
@@ -70,6 +70,7 @@ export class MultiplayerManager {
 
   private fbxTemplate: THREE.Group | null = null;
   private fbxScale = 1;
+  private fbxYOffset = 0;   // feet-to-origin compensation, set after FBX loads
   private fbxReady = false;
 
   remotePlayers = new Map<string, RemotePlayer>();
@@ -103,7 +104,8 @@ export class MultiplayerManager {
         fbx.scale.setScalar(this.fbxScale);
         fbx.updateWorldMatrix(true, true);
         const box2 = new THREE.Box3().setFromObject(fbx);
-        fbx.position.y = -box2.min.y;
+        this.fbxYOffset = -box2.min.y;  // lifts feet to y=0 on the template
+        fbx.position.y = this.fbxYOffset;
         this.fbxTemplate = fbx;
         this.fbxReady = true;
         // Upgrade any existing players from capsule → FBX character
@@ -124,7 +126,8 @@ export class MultiplayerManager {
       this.scene.remove(rp.mesh);
 
       const group = skeletonClone(this.fbxTemplate) as THREE.Group;
-      group.position.copy(pos);
+      // pos is the capsule's feet position; FBX origin is at hips, so lift by fbxYOffset
+      group.position.set(pos.x, pos.y + this.fbxYOffset, pos.z);
       group.rotation.y = rotY;
       group.visible = visible;
       group.updateWorldMatrix(true, true);
@@ -393,7 +396,8 @@ export class MultiplayerManager {
 
     if (this.fbxTemplate) {
       group = skeletonClone(this.fbxTemplate) as THREE.Group;
-      group.position.set(info.x, info.y - 2.0, info.z);
+      // Feet should land at (info.y - 2.0); FBX origin is at hips so add fbxYOffset
+      group.position.set(info.x, (info.y - 2.0) + this.fbxYOffset, info.z);
       group.rotation.y = -(info.yaw ?? 0);
       group.visible = (info.health ?? 100) > 0;
 
@@ -534,7 +538,13 @@ export class MultiplayerManager {
     for (const rp of this.remotePlayers.values()) {
       if (rp.firstUpdate) continue;
       const age = (now - rp.lastUpdate) / 1000;
-      const target = new THREE.Vector3(rp.position.x, rp.position.y - 2.0, rp.position.z);
+      // Feet sit at (position.y - 2.0); FBX origin is above feet by fbxYOffset
+      const yFeet = rp.position.y - 2.0;
+      const target = new THREE.Vector3(
+        rp.position.x,
+        yFeet + (rp.usingFbx ? this.fbxYOffset : 0),
+        rp.position.z,
+      );
       const dist = rp.mesh.position.distanceTo(target);
       if (dist > 10) {
         rp.mesh.position.copy(target);
