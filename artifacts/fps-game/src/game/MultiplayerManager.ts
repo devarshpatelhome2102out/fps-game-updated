@@ -69,7 +69,6 @@ export class MultiplayerManager {
 
   private fbxTemplate: THREE.Group | null = null;
   private fbxScale = 1;
-  private fbxPending: PlayerInfo[] = [];
   private fbxReady = false;
 
   remotePlayers = new Map<string, RemotePlayer>();
@@ -103,16 +102,43 @@ export class MultiplayerManager {
         fbx.position.y = -(box.min.y * this.fbxScale);
         this.fbxTemplate = fbx;
         this.fbxReady = true;
-        for (const info of this.fbxPending) this._addRemotePlayer(info);
-        this.fbxPending = [];
+        // Upgrade any existing players from capsule → FBX character
+        this._upgradeFallbackPlayers();
       },
       undefined,
-      () => {
-        this.fbxReady = true;
-        for (const info of this.fbxPending) this._addRemotePlayer(info);
-        this.fbxPending = [];
-      }
+      () => { this.fbxReady = true; /* stay with capsule fallbacks */ }
     );
+  }
+
+  private _upgradeFallbackPlayers() {
+    if (!this.fbxTemplate) return;
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.usingFbx) continue;
+      const pos = rp.mesh.position.clone();
+      const rotY = rp.mesh.rotation.y;
+      const visible = rp.mesh.visible;
+      this.scene.remove(rp.mesh);
+
+      const group = this.fbxTemplate.clone(true) as THREE.Group;
+      group.position.copy(pos);
+      group.rotation.y = rotY;
+      group.visible = visible;
+      const box = new THREE.Box3().setFromObject(group);
+      const { hb, hbBg } = this._makeHealthBars(box);
+      const sprite = this._makeNameSprite(rp.name, box);
+      group.add(hbBg);
+      group.add(hb);
+      group.add(sprite);
+
+      rp.mesh = group;
+      rp.healthBar = hb;
+      rp.healthBarBg = hbBg;
+      rp.nameSprite = sprite;
+      rp.bones = this._findBones(group);
+      rp.usingFbx = true;
+      this._updatePlayerUI(rp);
+      this.scene.add(group);
+    }
   }
 
   connect(room: string, name: string) {
@@ -352,11 +378,6 @@ export class MultiplayerManager {
 
   private _addRemotePlayer(info: PlayerInfo) {
     if (this.remotePlayers.has(info.id)) return;
-
-    if (!this.fbxReady) {
-      if (!this.fbxPending.find(p => p.id === info.id)) this.fbxPending.push(info);
-      return;
-    }
 
     let group: THREE.Group;
     let hb: THREE.Mesh;
