@@ -25,6 +25,9 @@ export class Map {
   private _dn = new THREE.Vector3(0, -1, 0);
   loaded = false;
   onLoaded: (() => void) | null = null;
+  onProgress: ((pct: number) => void) | null = null;
+  private _loadProgress = 0;
+  get loadProgress() { return this._loadProgress; }
 
   constructor(scene: THREE.Scene) { this.scene = scene; }
 
@@ -290,8 +293,10 @@ export class Map {
         );
       },
       (xhr) => {
-        if (xhr.lengthComputable)
-          console.log(`[Map] ${(xhr.loaded / xhr.total * 100).toFixed(0)}%`);
+        if (xhr.lengthComputable) {
+          this._loadProgress = xhr.loaded / xhr.total;
+          this.onProgress?.(this._loadProgress);
+        }
       },
       (err) => console.error("[Map] Load failed:", err),
     );
