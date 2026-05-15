@@ -88,8 +88,8 @@ export class Engine {
     this.renderer.toneMappingExposure = 1.55;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x2e5580);
-    this.scene.fog = new THREE.FogExp2(0xc8a870, 0.0022);
+    this.scene.background = new THREE.Color(0x87ceeb);
+    this.scene.fog = new THREE.FogExp2(0xb8d8ee, 0.0018);
 
     this.camera = new THREE.PerspectiveCamera(75, canvas.clientWidth / canvas.clientHeight, 0.1, 600);
 
@@ -255,11 +255,13 @@ export class Engine {
   }
 
   private setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xffd090, 0x8a6e32, 1.1);
+    // Daylight sky hemisphere: sky blue above, neutral green-grey ground below
+    const hemi = new THREE.HemisphereLight(0xd6eaff, 0x8aab78, 1.0);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffc060, 3.2);
-    sun.position.set(-95, 70, -40);
+    // Primary sun: overhead midday white light
+    const sun = new THREE.DirectionalLight(0xffffff, 2.8);
+    sun.position.set(-60, 100, -40);
     sun.castShadow = true;
     sun.shadow.mapSize.set(4096, 4096);
     sun.shadow.camera.near   = 1;
@@ -272,15 +274,18 @@ export class Engine {
     sun.shadow.normalBias    = 0.02;
     this.scene.add(sun);
 
-    const fill = new THREE.DirectionalLight(0x7aaedd, 0.6);
+    // Cool sky fill from opposite side
+    const fill = new THREE.DirectionalLight(0xc8ddff, 0.55);
     fill.position.set(70, 40, 30);
     this.scene.add(fill);
 
-    const rim = new THREE.DirectionalLight(0xffe8b0, 0.35);
+    // Soft rim light
+    const rim = new THREE.DirectionalLight(0xffffff, 0.25);
     rim.position.set(15, 18, 90);
     this.scene.add(rim);
 
-    const ambient = new THREE.AmbientLight(0x3a3028, 0.45);
+    // Neutral ambient so shadowed areas aren't too dark
+    const ambient = new THREE.AmbientLight(0x505860, 0.5);
     this.scene.add(ambient);
   }
 
@@ -289,27 +294,27 @@ export class Engine {
     c.width = 512; c.height = 512;
     const ctx  = c.getContext("2d")!;
 
+    // Daytime sky — deep blue zenith fading to pale horizon
     const grad = ctx.createLinearGradient(0, 0, 0, 512);
-    grad.addColorStop(0,    "#0a1828");
-    grad.addColorStop(0.18, "#143258");
-    grad.addColorStop(0.42, "#2a5888");
-    grad.addColorStop(0.62, "#5a7aaa");
-    grad.addColorStop(0.75, "#b8784a");
-    grad.addColorStop(0.87, "#d88840");
-    grad.addColorStop(0.95, "#e07030");
-    grad.addColorStop(1,    "#b84820");
+    grad.addColorStop(0,    "#1a4a8a");
+    grad.addColorStop(0.25, "#3a7abf");
+    grad.addColorStop(0.55, "#6aabdf");
+    grad.addColorStop(0.78, "#a8d0f0");
+    grad.addColorStop(0.90, "#d0e8f8");
+    grad.addColorStop(1,    "#e8f4fe");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 512, 512);
 
-    ctx.globalAlpha = 0.22;
-    for (let i = 0; i < 12; i++) {
+    // Clouds
+    ctx.globalAlpha = 0.55;
+    for (let i = 0; i < 10; i++) {
       const cx2 = Math.random() * 512;
-      const cy2 = 80 + Math.random() * 180;
-      const rw2 = 60 + Math.random() * 120;
-      const rh2 = 12 + Math.random() * 30;
+      const cy2 = 180 + Math.random() * 200;
+      const rw2 = 70 + Math.random() * 130;
+      const rh2 = 14 + Math.random() * 28;
       const cg = ctx.createRadialGradient(cx2, cy2, 0, cx2, cy2, rw2);
-      cg.addColorStop(0, "rgba(255,245,230,0.9)");
-      cg.addColorStop(1, "rgba(255,245,230,0)");
+      cg.addColorStop(0, "rgba(255,255,255,0.95)");
+      cg.addColorStop(1, "rgba(255,255,255,0)");
       ctx.fillStyle = cg;
       ctx.beginPath();
       ctx.ellipse(cx2, cy2, rw2, rh2, 0, 0, Math.PI * 2);
@@ -317,18 +322,20 @@ export class Engine {
     }
     ctx.globalAlpha = 1.0;
 
-    const sx = 90, sy = 155;
-    const sunGrad = ctx.createRadialGradient(sx, sy, 0, sx, sy, 80);
-    sunGrad.addColorStop(0,   "rgba(255,252,220,1.0)");
-    sunGrad.addColorStop(0.12,"rgba(255,230,140,0.85)");
-    sunGrad.addColorStop(0.4, "rgba(255,180,60,0.3)");
-    sunGrad.addColorStop(1,   "rgba(255,120,0,0)");
+    // Sun — small bright disc high up
+    const sx = 340, sy = 80;
+    const sunGrad = ctx.createRadialGradient(sx, sy, 0, sx, sy, 60);
+    sunGrad.addColorStop(0,   "rgba(255,255,240,1.0)");
+    sunGrad.addColorStop(0.1, "rgba(255,250,220,0.9)");
+    sunGrad.addColorStop(0.4, "rgba(220,235,255,0.2)");
+    sunGrad.addColorStop(1,   "rgba(220,235,255,0)");
     ctx.fillStyle = sunGrad;
     ctx.fillRect(0, 0, 512, 512);
 
+    // Horizon haze — pale blue-white
     const hazeGrad = ctx.createLinearGradient(0, 380, 0, 512);
-    hazeGrad.addColorStop(0, "rgba(210,165,100,0)");
-    hazeGrad.addColorStop(1, "rgba(210,165,100,0.45)");
+    hazeGrad.addColorStop(0, "rgba(210,230,250,0)");
+    hazeGrad.addColorStop(1, "rgba(230,245,255,0.6)");
     ctx.fillStyle = hazeGrad;
     ctx.fillRect(0, 380, 512, 132);
 
