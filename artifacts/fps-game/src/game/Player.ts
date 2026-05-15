@@ -967,10 +967,11 @@ export class Player {
         this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, targetVX, blendRate);
         this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, targetVZ, blendRate);
       } else {
-        // Air — no steering; only slowly bleed off horizontal speed via air friction
-        const airFriction = Math.min(1, dt * 2.0);
-        this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, 0, airFriction);
-        this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, 0, airFriction);
+        // Air — reduced steering (25% of ground accel), momentum preserved
+        const airTarget = { x: moveX * speedBase, z: moveZ * speedBase };
+        const airRate = Math.min(1, dt * ACCEL * 0.25);
+        this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, airTarget.x, airRate);
+        this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, airTarget.z, airRate);
       }
     }
 
