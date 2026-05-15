@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from "three-mesh-bvh";
 
 // Patch Three.js once so ALL raycasts use the fast BVH path
@@ -202,9 +203,72 @@ export class Map {
 
   getCollidableObjects(): THREE.Mesh[] { return this.collisionMeshes; }
 
-  // ── Build: temp floor + async GLB load ──────────────────────────────────────
+  // ── Shared post-load processing ─────────────────────────────────────────────
+  private _onModelLoaded(model: THREE.Object3D) {
+    // 1 ── Auto-scale so longest XZ side ≈ 180 game units ─────────────────
+    model.updateMatrixWorld(true);
+    const rawBox  = new THREE.Box3().setFromObject(model);
+    const rawSize = rawBox.getSize(new THREE.Vector3());
+    const maxDim  = Math.max(rawSize.x, rawSize.z);
+    const scale   = maxDim > 0.5 ? 180 / maxDim : 1;
+    model.scale.setScalar(scale);
+
+    // 2 ── Centre XZ only — keep Y=0 as the playable ground ───────────────
+    model.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(model);
+    const centre    = scaledBox.getCenter(new THREE.Vector3());
+    model.position.set(-centre.x, 0, -centre.z);
+    model.updateMatrixWorld(true);
+
+    // 3 ── Collect meshes, enable shadows ──────────────────────────────────
+    model.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      child.castShadow    = true;
+      child.receiveShadow = true;
+      this.collisionMeshes.push(child);
+      this.floorMeshes.push(child);
+    });
+
+    // 4 ── Build BVH for fast raycasting ───────────────────────────────────
+    for (const mesh of this.collisionMeshes) {
+      (mesh.geometry as any).computeBoundsTree();
+    }
+    console.log("[Map] BVH built for", this.collisionMeshes.length, "meshes");
+
+    // 5 ── Build minimap cache ─────────────────────────────────────────────
+    this.minimapCache = this.collisionMeshes
+      .map(m => new THREE.Box3().setFromObject(m))
+      .filter(b => {
+        const sz = b.getSize(new THREE.Vector3());
+        return (sz.x > 0.5 || sz.z > 0.5) && sz.y > 0.3 && sz.x < 400 && sz.z < 400;
+      })
+      .map(b => ({
+        x: (b.min.x + b.max.x) / 2,
+        z: (b.min.z + b.max.z) / 2,
+        w: b.max.x - b.min.x,
+        d: b.max.z - b.min.z,
+        h: b.max.y - b.min.y,
+      }));
+
+    // 6 ── Add to scene, remove temp floor ────────────────────────────────
+    this.scene.add(model);
+    if (this.tempFloorMesh) {
+      const idx = this.floorMeshes.indexOf(this.tempFloorMesh);
+      if (idx >= 0) this.floorMeshes.splice(idx, 1);
+      this.scene.remove(this.tempFloorMesh);
+      this.tempFloorMesh.geometry.dispose();
+      (this.tempFloorMesh.material as THREE.Material).dispose();
+      this.tempFloorMesh = null;
+    }
+
+    this.loaded = true;
+    this.onLoaded?.();
+    console.log(`[Map] Loaded — ${this.collisionMeshes.length} meshes, scale=${scale.toFixed(3)}`);
+  }
+
+  // ── Build: temp floor + async map load (GLTF/GLB or FBX) ────────────────────
   build(mapUrl?: string) {
-    // Temporary ground plane (flat sandy colour) shown while the GLB loads
+    // Temporary ground plane shown while the map loads
     const tempGeo = new THREE.PlaneGeometry(600, 600);
     const tempMat = new THREE.MeshStandardMaterial({ color: 0x4a3d28, roughness: 0.95 });
     this.tempFloorMesh = new THREE.Mesh(tempGeo, tempMat);
@@ -213,92 +277,41 @@ export class Map {
     this.scene.add(this.tempFloorMesh);
     this.floorMeshes.push(this.tempFloorMesh);
 
-    // ── GLTFLoader with optional Draco decoder ──────────────────────────────
-    const draco = new DRACOLoader();
-    draco.setDecoderPath(
-      "https://www.gstatic.com/draco/versioned/decoders/1.5.6/",
-    );
-    const loader = new GLTFLoader();
-    loader.setDRACOLoader(draco);
-
     const resolvedUrl = mapUrl ?? `${import.meta.env.BASE_URL}map.glb`;
+    const isFbx = resolvedUrl.toLowerCase().endsWith(".fbx");
 
-    loader.load(
-      resolvedUrl,
-      (gltf) => {
-        const model = gltf.scene;
+    const onProgress = (xhr: ProgressEvent) => {
+      if (xhr.lengthComputable) {
+        this._loadProgress = xhr.loaded / xhr.total;
+        this.onProgress?.(this._loadProgress);
+      }
+    };
+    const onError = (err: unknown) => console.error("[Map] Load failed:", err);
 
-        // 1 ── Auto-scale so longest XZ side ≈ 180 game units ─────────────────
-        model.updateMatrixWorld(true);
-        const rawBox  = new THREE.Box3().setFromObject(model);
-        const rawSize = rawBox.getSize(new THREE.Vector3());
-        const maxDim  = Math.max(rawSize.x, rawSize.z);
-        const scale   = maxDim > 0.5 ? 180 / maxDim : 1;
-        model.scale.setScalar(scale);
-
-        // 2 ── Centre XZ only — keep Y=0 as the playable ground ────────────────
-        //       This GLB uses Y=0 as the ground level (dirt hangs below at Y<0,
-        //       buildings rise above at Y>0). Only XZ needs centring.
-        model.updateMatrixWorld(true);
-        const scaledBox = new THREE.Box3().setFromObject(model);
-        const centre    = scaledBox.getCenter(new THREE.Vector3());
-        model.position.set(-centre.x, 0, -centre.z);
-        model.updateMatrixWorld(true);
-
-        // 3 ── Collect meshes, enable shadows ─────────────────────────────────
-        model.traverse((child) => {
-          if (!(child instanceof THREE.Mesh)) return;
-          child.castShadow    = true;
-          child.receiveShadow = true;
-          this.collisionMeshes.push(child);
-          this.floorMeshes.push(child);
-        });
-
-        // 4 ── Build BVH for every mesh so raycasting is O(log N) not O(N) ────
-        for (const mesh of this.collisionMeshes) {
-          (mesh.geometry as any).computeBoundsTree();
-        }
-        console.log("[Map] BVH built for", this.collisionMeshes.length, "meshes");
-
-        // 5 ── Build minimap cache (once, not per-frame) ──────────────────────
-        this.minimapCache = this.collisionMeshes
-          .map(m => new THREE.Box3().setFromObject(m))
-          .filter(b => {
-            const sz = b.getSize(new THREE.Vector3());
-            return (sz.x > 0.5 || sz.z > 0.5) && sz.y > 0.3 && sz.x < 400 && sz.z < 400;
-          })
-          .map(b => ({
-            x: (b.min.x + b.max.x) / 2,
-            z: (b.min.z + b.max.z) / 2,
-            w: b.max.x - b.min.x,
-            d: b.max.z - b.min.z,
-            h: b.max.y - b.min.y,
-          }));
-
-        // 5 ── Add to scene, remove temp floor ────────────────────────────────
-        this.scene.add(model);
-        if (this.tempFloorMesh) {
-          const idx = this.floorMeshes.indexOf(this.tempFloorMesh);
-          if (idx >= 0) this.floorMeshes.splice(idx, 1);
-          this.scene.remove(this.tempFloorMesh);
-          this.tempFloorMesh.geometry.dispose();
-          (this.tempFloorMesh.material as THREE.Material).dispose();
-          this.tempFloorMesh = null;
-        }
-
-        this.loaded = true;
-        this.onLoaded?.();
-        console.log(
-          `[Map] Loaded — ${this.collisionMeshes.length} meshes, scale=${scale.toFixed(3)}`,
-        );
-      },
-      (xhr) => {
-        if (xhr.lengthComputable) {
-          this._loadProgress = xhr.loaded / xhr.total;
-          this.onProgress?.(this._loadProgress);
-        }
-      },
-      (err) => console.error("[Map] Load failed:", err),
-    );
+    if (isFbx) {
+      // ── FBX path ─────────────────────────────────────────────────────────
+      const fbxLoader = new FBXLoader();
+      // Point texture loader at the sibling textures/ directory on the same host
+      const texturePath = resolvedUrl.replace(/\/[^/]+\.fbx$/i, "/textures/");
+      fbxLoader.setResourcePath(texturePath);
+      fbxLoader.load(
+        resolvedUrl,
+        (model) => this._onModelLoaded(model),
+        onProgress,
+        onError,
+      );
+    } else {
+      // ── GLTF / GLB path ───────────────────────────────────────────────────
+      const draco = new DRACOLoader();
+      draco.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.6/");
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.setDRACOLoader(draco);
+      gltfLoader.load(
+        resolvedUrl,
+        (gltf) => this._onModelLoaded(gltf.scene),
+        onProgress,
+        onError,
+      );
+    }
   }
 }
