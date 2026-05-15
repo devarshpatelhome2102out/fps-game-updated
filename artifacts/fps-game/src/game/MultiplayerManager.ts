@@ -485,6 +485,14 @@ export class MultiplayerManager {
       }
       rp.mesh.rotation.y = Math.PI - rp.yaw;
 
+      // Make health bars always face the local player (PlaneGeometry doesn't auto-billboard)
+      const camX = this.localPos.x;
+      const camZ = this.localPos.z;
+      const hbgWorld = rp.healthBarBg.getWorldPosition(new THREE.Vector3());
+      const hbWorld  = rp.healthBar.getWorldPosition(new THREE.Vector3());
+      rp.healthBarBg.lookAt(camX, hbgWorld.y, camZ);
+      rp.healthBar.lookAt(camX, hbWorld.y, camZ);
+
       if (rp.usingFbx && rp.charInstance) {
         const newAnimState = this._determineAnimState(rp, dt);
         this._applyAnimState(rp, newAnimState);

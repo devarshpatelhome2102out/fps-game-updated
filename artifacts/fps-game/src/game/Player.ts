@@ -956,23 +956,22 @@ export class Player {
       this.height = THREE.MathUtils.lerp(this.height, targetH, dt * 8);
       this.crouching = crouchNow;
 
-      // Smooth acceleration / deceleration
-      const targetVX = moveX * speedBase;
-      const targetVZ = moveZ * speedBase;
-      const isInputting = moveX !== 0 || moveZ !== 0;
-      const blendRate = isInputting
-        ? Math.min(1, dt * ACCEL)
-        : Math.min(1, dt * DECEL);
-      this.velocity.x = THREE.MathUtils.lerp(
-        this.velocity.x,
-        targetVX,
-        blendRate,
-      );
-      this.velocity.z = THREE.MathUtils.lerp(
-        this.velocity.z,
-        targetVZ,
-        blendRate,
-      );
+      if (this.onGround) {
+        // Ground movement — full acceleration / deceleration
+        const targetVX = moveX * speedBase;
+        const targetVZ = moveZ * speedBase;
+        const isInputting = moveX !== 0 || moveZ !== 0;
+        const blendRate = isInputting
+          ? Math.min(1, dt * ACCEL)
+          : Math.min(1, dt * DECEL);
+        this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, targetVX, blendRate);
+        this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, targetVZ, blendRate);
+      } else {
+        // Air — no steering; only slowly bleed off horizontal speed via air friction
+        const airFriction = Math.min(1, dt * 2.0);
+        this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, 0, airFriction);
+        this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, 0, airFriction);
+      }
     }
 
     // Jump — with coyote-time feel: allow jumping for a brief window after walking off edge

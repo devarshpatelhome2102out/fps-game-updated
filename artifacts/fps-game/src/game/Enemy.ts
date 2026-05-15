@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { CharacterLoader, CharacterInstance, CHARACTER_TARGET_HEIGHT } from "./CharacterLoader";
+import { CHARACTER_TARGET_HEIGHT } from "./CharacterLoader";
 
 export type EnemyState = "patrol" | "chase" | "attack" | "dead";
 
@@ -21,9 +21,6 @@ export class Enemy {
   private alertness = 0;
   id: number;
   private static nextId = 0;
-
-  private charInstance: CharacterInstance | null = null;
-  private usingFbx = false;
 
   private fallbackMeshes: {
     body: THREE.Mesh;
@@ -51,7 +48,6 @@ export class Enemy {
   private flankDir = 1;
   wave = 1;
 
-  private prevAnimState: "idle" | "walk" | "run" | "fire" | "dead" = "idle";
 
   constructor(spawnPos: THREE.Vector3, patrolPoints: THREE.Vector3[]) {
     this.id = Enemy.nextId++;
@@ -67,7 +63,6 @@ export class Enemy {
     this.healthBarBg = hbBg;
 
     this._buildFallbackMesh();
-    this._tryUpgradeToFbx();
   }
 
   private _buildHealthBar() {
@@ -164,37 +159,6 @@ export class Enemy {
     this.fallbackMeshes = { body, head, legL, legR, armL, armR, healthBar: this.healthBar, healthBarBg: this.healthBarBg, walkTime: 0 };
   }
 
-  private _tryUpgradeToFbx() {
-    const loader = CharacterLoader.get();
-    if (loader.ready) {
-      this._doUpgrade();
-    } else {
-      loader.preload(() => this._doUpgrade());
-    }
-  }
-
-  private _doUpgrade() {
-    const loader = CharacterLoader.get();
-    if (loader.failed) return;
-    const inst = loader.create();
-    if (!inst) return;
-
-    this._clearFallbackChildren();
-
-    // Group is a child of this.mesh (which sits at feet position).
-    // Set local position so the character stands with feet at mesh origin.
-    inst.group.position.set(0, loader.yOffset, 0);
-    inst.group.rotation.y = 0;
-
-    this.mesh.add(inst.group, this.healthBarBg, this.healthBar);
-
-    this.charInstance = inst;
-    this.usingFbx = true;
-    this.fallbackMeshes = null;
-
-    inst.setState("idle");
-  }
-
   private _clearFallbackChildren() {
     const toRemove = [...this.mesh.children];
     for (const child of toRemove) {
@@ -248,9 +212,7 @@ export class Enemy {
 
     this.mesh.position.copy(this.position);
 
-    if (this.usingFbx && this.charInstance) {
-      this.charInstance.update(dt);
-    } else if (this.fallbackMeshes) {
+    if (this.fallbackMeshes) {
       this._animateFallback();
     }
 
@@ -266,16 +228,8 @@ export class Enemy {
     this.healthBar.lookAt(playerPos.x, this.healthBar.getWorldPosition(new THREE.Vector3()).y, playerPos.z);
   }
 
-  private _setAnimState(s: "idle" | "walk" | "run" | "fire" | "dead") {
-    if (!this.charInstance || this.prevAnimState === s) return;
-    this.prevAnimState = s;
-    switch (s) {
-      case "idle": this.charInstance.setState("idle"); break;
-      case "walk": this.charInstance.setState("walk"); break;
-      case "run":  this.charInstance.setState("run");  break;
-      case "fire": this.charInstance.setState("fire"); break;
-      case "dead": this.charInstance.setState("die");  break;
-    }
+  private _setAnimState(_s: "idle" | "walk" | "run" | "fire" | "dead") {
+    // Fallback-mesh enemies don't use animation state machine
   }
 
   private doPatrol(dt: number) {
