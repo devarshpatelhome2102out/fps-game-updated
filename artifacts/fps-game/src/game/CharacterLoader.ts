@@ -37,7 +37,7 @@ const ANIM_FILES: Record<AnimState, string> = {
   stopWalkBack:  "/animations/walk backwards stop.fbx",
 };
 
-export const CHARACTER_TARGET_HEIGHT = 2.2;
+export const CHARACTER_TARGET_HEIGHT = 1.8;
 
 export class CharacterInstance {
   readonly group: THREE.Group;

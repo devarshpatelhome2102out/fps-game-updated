@@ -19,8 +19,8 @@ const RISE_GRAVITY = -20;
 const FALL_GRAVITY = -32;
 const ACCEL = 22;
 const DECEL = 28;
-const STAND_HEIGHT = 2.2;
-const CROUCH_HEIGHT = 1.2;
+const STAND_HEIGHT = 1.9;
+const CROUCH_HEIGHT = 0.95;
 
 export class Player {
   camera: THREE.PerspectiveCamera;

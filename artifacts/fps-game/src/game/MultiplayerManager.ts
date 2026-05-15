@@ -46,6 +46,7 @@ export class MultiplayerManager {
   private localId = "";
   private room = "";
   private name = "";
+  private _mapHint = "warehouse";
   private connected = false;
   private reconnectTimer = 0;
 
@@ -62,15 +63,17 @@ export class MultiplayerManager {
   onPlayerKilled: ((killerName: string, killedName: string, isLocalKiller: boolean) => void) | null = null;
   onChatMessage: ((name: string, text: string) => void) | null = null;
   onPlayerCountChanged: ((count: number) => void) | null = null;
+  onMapReceived: ((mapId: string) => void) | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     CharacterLoader.get().preload();
   }
 
-  connect(room: string, name: string) {
+  connect(room: string, name: string, mapHint = "warehouse") {
     this.room = room.toUpperCase();
     this.name = name || "Operator";
+    this._mapHint = mapHint;
     this.disconnect();
     this._openSocket();
   }
@@ -99,7 +102,7 @@ export class MultiplayerManager {
 
     this.ws.onopen = () => {
       this.connected = true;
-      this._send({ type: "join", room: this.room, name: this.name });
+      this._send({ type: "join", room: this.room, name: this.name, map: this._mapHint });
       this._startHeartbeat();
     };
 
@@ -120,6 +123,9 @@ export class MultiplayerManager {
       this.playerStats.set(this.localId, { name: this.name, kills: 0, deaths: 0 });
       for (const p of msg.players) this._addRemotePlayer(p);
       this.onPlayerCountChanged?.(this.remotePlayers.size + 1);
+      // Notify caller of confirmed map so the engine can start loading it
+      const confirmedMap = (msg as any).map || this._mapHint;
+      this.onMapReceived?.(confirmedMap);
       // Immediately broadcast our position so others see us without waiting for the heartbeat
       this._send({
         type: "move",

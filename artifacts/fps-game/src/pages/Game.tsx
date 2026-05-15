@@ -749,6 +749,7 @@ export default function Game() {
   const [sensitivity,     setSensitivity]    = useState(() => Number(localStorage.getItem("wz_sens") || "0.0015"));
   const [scopedMult,      setScopedMult]     = useState(() => Number(localStorage.getItem("wz_scoped") || "0.25"));
   const [selectedPrimary, setSelectedPrimary] = useState<PrimaryWeaponType>(() => (localStorage.getItem("wz_primary") as PrimaryWeaponType) || "ar");
+  const [selectedMap,     setSelectedMap]    = useState<"warehouse" | "supermarket">("warehouse");
   const [gameMode,        setGameMode]       = useState<GameMode>("solo");
   const [roomCode,        setRoomCode]       = useState(() => genRoomCode());
   const [roomInput,       setRoomInput]      = useState("");
@@ -830,7 +831,7 @@ export default function Game() {
     audioRef.current  = null;
   }, []);
 
-  const launchEngine = useCallback((primary: PrimaryWeaponType, mode: GameMode, code?: string) => {
+  const launchEngine = useCallback((primary: PrimaryWeaponType, mode: GameMode, code?: string, mapId: "warehouse" | "supermarket" = "warehouse") => {
     if (!canvasRef.current) return;
     const audio = new AudioManager();
     audioRef.current = audio;
@@ -971,13 +972,15 @@ export default function Game() {
     if (mode === "multiplayer") {
       const finalCode = (code ?? roomCode).toUpperCase();
       const finalName = nameInput.trim() || "Operator";
-      engine.connectMultiplayer(finalCode, finalName);
+      engine.connectMultiplayer(finalCode, finalName, mapId);
+    } else {
+      engine.startMap(mapId);
     }
 
     const onLock = () => setLocked(document.pointerLockElement === canvasRef.current);
     document.addEventListener("pointerlockchange", onLock);
     return () => document.removeEventListener("pointerlockchange", onLock);
-  }, [sensitivity, scopedMult, openChat]);
+  }, [sensitivity, scopedMult, openChat, selectedMap]);
 
   const handlePlay = useCallback((mode: GameMode, code?: string) => {
     const name = nameInput.trim() || "Operator";
@@ -997,8 +1000,8 @@ export default function Game() {
     const finalCode = code ?? genRoomCode();
     if (code) setRoomCode(code); else setRoomCode(finalCode);
     setScreen("playing");
-    setTimeout(() => launchEngine(selectedPrimary, mode, finalCode), 0);
-  }, [nameInput, launchEngine, selectedPrimary]);
+    setTimeout(() => launchEngine(selectedPrimary, mode, finalCode, selectedMap), 0);
+  }, [nameInput, launchEngine, selectedPrimary, selectedMap]);
 
   const handleRespawn = useCallback(() => {
     setDead(false);
@@ -1087,6 +1090,26 @@ export default function Game() {
 
             <div className="rounded-2xl px-6 py-6 mb-4" style={{ background: "rgba(0,18,8,0.82)", backdropFilter: "blur(18px)", border: "1px solid rgba(0,255,85,0.13)" }}>
               <PreMatchWeaponSelector selected={selectedPrimary} onSelect={handlePrimary} />
+
+              {/* Map selector */}
+              <div className="mb-4">
+                <div className="text-[10px] tracking-widest uppercase mb-2" style={{ color: "rgba(0,255,85,0.5)" }}>Map</div>
+                <div className="flex gap-2">
+                  {(["warehouse", "supermarket"] as const).map(m => (
+                    <button key={m} onClick={() => setSelectedMap(m)}
+                      className="flex-1 py-2 rounded-xl text-[11px] font-bold tracking-widest uppercase transition-all"
+                      style={{
+                        background: selectedMap === m ? "rgba(0,255,85,0.18)" : "rgba(255,255,255,0.04)",
+                        border: `1px solid ${selectedMap === m ? "rgba(0,255,85,0.55)" : "rgba(255,255,255,0.1)"}`,
+                        color: selectedMap === m ? "#00ff55" : "rgba(255,255,255,0.35)",
+                        cursor: "pointer",
+                      }}>
+                      {m === "warehouse" ? "🏭 Warehouse" : "🛒 Supermarket"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <label className="block text-[10px] tracking-widest uppercase mb-1.5" style={{ color: "rgba(0,255,85,0.5)" }}>Callsign</label>
               <input type="text" placeholder="Enter your callsign…" maxLength={18} value={nameInput} onChange={e => setNameInput(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter") handlePlay("solo"); }}
@@ -1140,6 +1163,27 @@ export default function Game() {
           </div>
 
           <div className="rounded-2xl p-6 mb-4" style={{ background: "rgba(0,12,28,0.88)", backdropFilter: "blur(18px)", border: "1px solid rgba(0,120,255,0.2)" }}>
+
+            {/* Map selector for room creator */}
+            <div className="mb-5">
+              <div className="text-[10px] tracking-widest uppercase mb-2" style={{ color: "rgba(0,170,255,0.6)" }}>Map</div>
+              <div className="flex gap-2">
+                {(["warehouse", "supermarket"] as const).map(m => (
+                  <button key={m} onClick={() => setSelectedMap(m)}
+                    className="flex-1 py-2 rounded-xl text-[11px] font-bold tracking-widest uppercase"
+                    style={{
+                      background: selectedMap === m ? "rgba(0,150,255,0.2)" : "rgba(255,255,255,0.04)",
+                      border: `1px solid ${selectedMap === m ? "rgba(0,200,255,0.5)" : "rgba(255,255,255,0.1)"}`,
+                      color: selectedMap === m ? "#00ccff" : "rgba(255,255,255,0.3)",
+                      cursor: "pointer",
+                    }}>
+                    {m === "warehouse" ? "🏭 Warehouse" : "🛒 Supermarket"}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[9px] mt-1.5" style={{ color: "rgba(0,170,255,0.4)" }}>Joiners inherit the creator's map</div>
+            </div>
+
             <div className="mb-6">
               <div className="text-[10px] tracking-widest uppercase mb-2" style={{ color: "rgba(0,170,255,0.6)" }}>Your Room Code</div>
               <div className="flex items-center gap-2 mb-3">

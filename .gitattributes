@@ -4,3 +4,5 @@ attached_assets/Ch15_nonPBR_1778672516839.fbx filter=lfs diff=lfs merge=lfs -tex
 artifacts/fps-game/public/animations/Ch15_nonPBR.fbx filter=lfs diff=lfs merge=lfs -text
 attached_assets/Shooter_Pack_1778688836293.zip filter=lfs diff=lfs merge=lfs -text
 attached_assets/Shooter_Pack_1778688971447.zip filter=lfs diff=lfs merge=lfs -text
+artifacts/api-server/maps/supermarket.glb filter=lfs diff=lfs merge=lfs -text
+attached_assets/chicken_gun_supermarket_pre-5.1.0_1778821564220.glb filter=lfs diff=lfs merge=lfs -text

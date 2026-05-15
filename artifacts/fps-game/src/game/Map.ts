@@ -203,7 +203,7 @@ export class Map {
   getCollidableObjects(): THREE.Mesh[] { return this.collisionMeshes; }
 
   // ── Build: temp floor + async GLB load ──────────────────────────────────────
-  build() {
+  build(mapUrl?: string) {
     // Temporary ground plane (flat sandy colour) shown while the GLB loads
     const tempGeo = new THREE.PlaneGeometry(600, 600);
     const tempMat = new THREE.MeshStandardMaterial({ color: 0x4a3d28, roughness: 0.95 });
@@ -221,10 +221,10 @@ export class Map {
     const loader = new GLTFLoader();
     loader.setDRACOLoader(draco);
 
-    const mapUrl = `${import.meta.env.BASE_URL}map.glb`;
+    const resolvedUrl = mapUrl ?? `${import.meta.env.BASE_URL}map.glb`;
 
     loader.load(
-      mapUrl,
+      resolvedUrl,
       (gltf) => {
         const model = gltf.scene;
 
