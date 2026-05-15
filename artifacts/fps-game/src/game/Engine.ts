@@ -63,10 +63,12 @@ export class Engine {
   onLoadProgress:    ((mapPct: number, charPct: number) => void) | null = null;
   onFullyLoaded:     (() => void) | null = null;
 
+  private _mapId: "warehouse" | "supermarket" = "warehouse";
   private _mapLoaded  = false;
   private _charLoaded = false;
   private _mapPct     = 0;
   private _charPct    = 0;
+  getMapId(): "warehouse" | "supermarket" { return this._mapId; }
 
   private prevKills = 0;
   private multiKillQueue: number[] = [];
@@ -231,21 +233,32 @@ export class Engine {
 
     this.setupLighting();
     this.buildSkyDome();
-    this.gameMap.build();
     this.player.init();
 
     window.addEventListener("resize", this.onResize);
+  }
+
+  startMap(mapId: "warehouse" | "supermarket") {
+    this._mapId = mapId;
+    const base = (import.meta as any).env?.BASE_URL ?? "/";
+    const url = mapId === "supermarket"
+      ? `/api/maps/supermarket.glb`
+      : `${base}map.glb`;
+    this.gameMap.build(url);
   }
 
   setChatActive(active: boolean) { this.input.chatActive = active; }
 
   sendChat(text: string) { this.mp.sendChat(text); }
 
-  connectMultiplayer(room: string, playerName: string) {
+  connectMultiplayer(room: string, playerName: string, mapHint: "warehouse" | "supermarket" = "warehouse") {
     this.multiplayerMode = true;
     this.deadReported = false;
     this.boundaryDeathReported = false;
-    this.mp.connect(room, playerName);
+    this.mp.onMapReceived = (mapId) => {
+      this.startMap(mapId as "warehouse" | "supermarket");
+    };
+    this.mp.connect(room, playerName, mapHint);
   }
 
   getMultiplayerManager(): MultiplayerManager { return this.mp; }

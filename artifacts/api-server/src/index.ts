@@ -18,7 +18,12 @@ interface PlayerState {
   room: string;
 }
 
+interface RoomMeta {
+  map: string;
+}
+
 const rooms = new Map<string, Map<string, PlayerState>>();
+const roomMeta = new Map<string, RoomMeta>();
 
 function broadcast(room: string, msg: object, excludeId: string) {
   const players = rooms.get(room);
@@ -55,11 +60,22 @@ wss.on("connection", (ws) => {
         if (playerRoom) {
           rooms.get(playerRoom)?.delete(playerId);
           broadcast(playerRoom, { type: "player_leave", id: playerId }, "");
-          if ((rooms.get(playerRoom)?.size ?? 0) === 0) rooms.delete(playerRoom);
+          if ((rooms.get(playerRoom)?.size ?? 0) === 0) {
+            rooms.delete(playerRoom);
+            roomMeta.delete(playerRoom);
+          }
         }
 
         playerRoom = String(msg.room || "").toUpperCase().slice(0, 8);
         if (!playerRoom) return;
+
+        // First player to join a room sets the map; others inherit it
+        if (!rooms.has(playerRoom)) {
+          rooms.set(playerRoom, new Map());
+          roomMeta.set(playerRoom, { map: String(msg.map || "warehouse") });
+        }
+
+        const confirmedMap = roomMeta.get(playerRoom)?.map ?? "warehouse";
 
         const state: PlayerState = {
           id: playerId,
@@ -68,16 +84,15 @@ wss.on("connection", (ws) => {
           ws, room: playerRoom,
         };
 
-        if (!rooms.has(playerRoom)) rooms.set(playerRoom, new Map());
         rooms.get(playerRoom)!.set(playerId, state);
 
         const others = [...rooms.get(playerRoom)!.values()]
           .filter(p => p.id !== playerId)
           .map(p => ({ id: p.id, name: p.name, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, health: p.health }));
 
-        send({ type: "joined", id: playerId, players: others });
+        send({ type: "joined", id: playerId, players: others, map: confirmedMap });
         broadcast(playerRoom, { type: "player_join", id: playerId, name: state.name, x: 0, y: 2, z: 0, yaw: 0, health: 100 }, playerId);
-        logger.info({ room: playerRoom, playerId, playerCount: rooms.get(playerRoom)!.size }, "Player joined room");
+        logger.info({ room: playerRoom, playerId, playerCount: rooms.get(playerRoom)!.size, map: confirmedMap }, "Player joined room");
       }
 
       else if (msg.type === "move" && playerRoom) {
@@ -140,7 +155,10 @@ wss.on("connection", (ws) => {
     if (playerRoom) {
       rooms.get(playerRoom)?.delete(playerId);
       broadcast(playerRoom, { type: "player_leave", id: playerId }, "");
-      if ((rooms.get(playerRoom)?.size ?? 0) === 0) rooms.delete(playerRoom);
+      if ((rooms.get(playerRoom)?.size ?? 0) === 0) {
+        rooms.delete(playerRoom);
+        roomMeta.delete(playerRoom);
+      }
       logger.info({ room: playerRoom, playerId }, "Player left room");
     }
   });
