@@ -242,7 +242,7 @@ export class Engine {
     this._mapId = mapId;
     const base = (import.meta as any).env?.BASE_URL ?? "/";
     const url = mapId === "supermarket"
-      ? `/api/maps/supermarket.glb`
+      ? `/api/maps/supermarket.fbx`
       : `${base}map.glb`;
     this.gameMap.build(url);
   }
